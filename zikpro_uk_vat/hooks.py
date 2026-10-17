@@ -9,7 +9,7 @@ app_license = "mit"
 # else customer deploys fail with "required app not found" (flagged by Frappe marketplace).
 required_apps = ["frappe/erpnext"]
 
-app_version = "2.1.3"
+app_version = "2.1.4"
 
 # Show the UK VAT app on the desk Apps launcher (sprint-1: app was unreachable — v16 dropped this)
 add_to_apps_screen = [

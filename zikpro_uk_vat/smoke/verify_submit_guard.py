@@ -7,6 +7,8 @@ return carrying an HMRC receipt (form_bundle_number) may submit.
 
 import frappe
 
+from zikpro_uk_vat import cockpit
+
 REF = "24A1-GUARDTEST"
 
 
@@ -21,12 +23,13 @@ def _clean():
 
 def _draft(with_receipt):
 	doc = frappe.new_doc("UK MTD VAT Return")
+	doc.flags.written_by_cockpit = True  # stands in for the cockpit; before_submit is under test
 	doc.vrn = "193054661"
 	doc.reference_key = REF
 	doc.period_start_date = "2026-01-01"
 	doc.period_end_date = "2026-03-31"
 	doc.due_date = "2026-05-07"
-	doc.company = "Demo Company"
+	doc.company = cockpit._connection()["company"]
 	doc.sales_vat_due_box1 = 100
 	doc.total_vat_due_box3 = 100
 	doc.net_vat_due_box5 = 100

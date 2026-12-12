@@ -143,7 +143,15 @@ def _mfa_refusal(c):
 	if not _hmrc_production(c["settings"]):
 		return None
 	user = frappe.session.user
-	if not _two_factor_active(user):
+	if user == "Administrator":
+		# Frappe exempts Administrator from 2FA, so the generic advice below could
+		# never be satisfied from this account — a dead end, not a gate.
+		message = (
+			"Sign in as a named System Manager user to file this return. Frappe exempts "
+			"the Administrator account from Two-Factor Authentication, so a filing from "
+			"Administrator can never carry the multi-factor login record HMRC requires."
+		)
+	elif not _two_factor_active(user):
 		message = (
 			"Enable Two-Factor Authentication before filing. HMRC's fraud-prevention headers "
 			"require a genuine multi-factor authentication record — turn on 2FA in System "

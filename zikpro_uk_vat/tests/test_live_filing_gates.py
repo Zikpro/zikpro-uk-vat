@@ -173,6 +173,11 @@ def prove_direct_filing_gates():
 		with _Filing(production=True) as f:
 			out = _direct(SYSM)
 			res["production_needs_a_recorded_mfa_login"] = bool(out.get("mfa_required")) and not f.posted
+		with _Filing(production=True) as f:
+			out = _direct("Administrator")  # exempt from Frappe 2FA, so the generic advice can't apply
+			res["administrator_is_told_to_file_as_a_named_user"] = (
+				bool(out.get("mfa_required")) and "named System Manager" in out.get("message", "")
+				and not f.posted)
 		_login(SYSM, otp="123456")
 		with _Filing(production=True) as f:
 			_direct(SYSM)

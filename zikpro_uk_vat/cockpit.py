@@ -127,13 +127,37 @@ def flag_environment_incoherence():
 def _two_factor_active(user):
 	"""True if two-factor auth is enabled for this user (System Settings + role rules). A live
 	filing requires it so the frozen Gov-Client-Multi-Factor header reflects a genuine MFA event
-	(every login is then a real 2FA event). Frappe still has no queryable 2FA timestamp, so this
-	uses Frappe's own enablement check rather than trusting the per-login timestamp store."""
+	(see _mfa_refusal, which also requires the recorded login)."""
 	try:
 		from frappe.twofactor import two_factor_is_enabled
 		return bool(two_factor_is_enabled(user=user))
 	except Exception:
 		return False
+
+
+def _mfa_refusal(c):
+	"""Why a PRODUCTION filing must wait, or None. HMRC's Gov-Client-Multi-Factor header reports
+	the user's multi-factor login, so both must be true: 2FA applies to this user, and this login
+	confirmed a code (utils.record_login_mfa). Called from _file_to_hmrc, so every filing path
+	meets it. Sandbox is left open so pilots do not need 2FA configured."""
+	if not _hmrc_production(c["settings"]):
+		return None
+	user = frappe.session.user
+	if not _two_factor_active(user):
+		message = (
+			"Enable Two-Factor Authentication before filing. HMRC's fraud-prevention headers "
+			"require a genuine multi-factor authentication record — turn on 2FA in System "
+			"Settings for a role you hold, sign in again, then retry."
+		)
+	elif not frappe.db.exists("User MFA Timestamp", {"user": user}):
+		message = (
+			"Sign out, sign in again with your authentication code, then retry. HMRC requires "
+			"the time of your two-factor login, and this login did not record one."
+		)
+	else:
+		return None
+	return {"ok": False, "mfa_required": True, "message": message}
+
 
 VAT_SETTINGS = "VAT Settings"
 GLOBAL_DEFAULTS = "Global Defaults"
@@ -1598,8 +1622,19 @@ def submit_return(period_key, from_date, to_date, finalised=False):
 	SECURITY: the 9-box figures are RECOMPUTED server-side from the period — the
 	client's numbers are never trusted. `finalised` must be true (the legal
 	declaration). Payload uses HMRC's field names mapped from our boxes.
+
+	This one-shot route skips the separate approver, so it is for a System Manager only (a
+	business run by one person). A Preparer uses prepare_return → approve_and_submit.
 	"""
 	_require("write")
+	if "System Manager" not in frappe.get_roles():
+		frappe.throw(
+			frappe._(
+				"Only a System Manager can file a VAT return directly. Use Prepare & send for "
+				"approval, so that a different user approves and files it."
+			),
+			frappe.PermissionError,
+		)
 	if isinstance(finalised, str):
 		finalised = finalised.lower() in ("1", "true", "yes")
 	if not finalised:
@@ -1673,6 +1708,9 @@ def _hmrc_return_payload(period_key, b):
 def _file_to_hmrc(c, period_key, b):
 	"""POST the 9 boxes to HMRC and normalise the response. Shared by the one-shot
 	submit_return and the approver flow. Returns {ok, receipt} or {ok:False, ...}."""
+	refusal = _mfa_refusal(c)
+	if refusal:
+		return refusal
 	# A2 GATE, enforced at the CHOKEPOINT so no filing path can bypass it (previously only
 	# approve_and_submit gated; submit_return reached HMRC without it). Validate the
 	# fraud-prevention headers against HMRC's validator before the POST: BLOCK on
@@ -1969,18 +2007,6 @@ def approve_and_submit(return_name, finalised=False):
 	c = _connection()
 	if not c["connected"]:
 		return {"ok": False, "message": _MSG_NOT_CONNECTED}
-	# 2FA gate (PRODUCTION filings only): HMRC's Gov-Client-Multi-Factor header must reflect a
-	# genuine MFA event. Requiring 2FA at the point of filing makes that header truthful by
-	# construction (every login is a real MFA event) — without editing the frozen FPH code.
-	# Sandbox is left open so testing/pilots don't need 2FA configured.
-	if _hmrc_production(c["settings"]) and not _two_factor_active(frappe.session.user):
-		return {
-			"ok": False,
-			"mfa_required": True,
-			"message": "Enable Two-Factor Authentication before filing. HMRC's fraud-prevention "
-			"headers require a genuine multi-factor authentication record — turn on 2FA in System "
-			"Settings, sign in again, then retry.",
-		}
 	period_key = doc.reference_key
 	from_date, to_date = str(doc.period_start_date), str(doc.period_end_date)
 	already = get_return(period_key)

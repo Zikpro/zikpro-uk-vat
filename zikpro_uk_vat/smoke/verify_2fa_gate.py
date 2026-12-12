@@ -44,8 +44,7 @@ def run():
 		check("Administrator is exempt (documented) -> False", ck._two_factor_active("Administrator") is False)
 
 		# Filing guard wiring (production + no 2FA blocks).
-		src = inspect.getsource(ck.approve_and_submit)
-		check("approve_and_submit gates on _two_factor_active + _hmrc_production", all(x in src for x in ("_two_factor_active", "_hmrc_production", "mfa_required")))
+		check("every filing path meets the MFA gate (_file_to_hmrc)", "_mfa_refusal(c)" in inspect.getsource(ck._file_to_hmrc))
 
 		# Nabeel's store + frozen header: timestamp write -> populated header.
 		utils.update_mfa_timestamp(USER)
@@ -55,9 +54,8 @@ def run():
 		ts = frappe.db.get_value("User MFA Timestamp", {"user": USER}, "last_login")
 		check("MFA timestamp is a real datetime", bool(ts))
 
-		# Login patch active (writes the timestamp on real logins).
-		from frappe.auth import LoginManager
-		check("post_login patched (MFA timestamp on login)", hasattr(LoginManager, "original_post_login"))
+		# Behaviour at login is proven in tests/test_live_filing_gates.py.
+		check("on_login hook records the MFA login", "zikpro_uk_vat.utils.record_login_mfa" in (frappe.get_hooks().get("on_login") or []))
 	finally:
 		frappe.db.set_single_value("System Settings", "enable_two_factor_auth", orig_2fa or 0)
 		if orig_method: frappe.db.set_single_value("System Settings", "two_factor_method", orig_method)

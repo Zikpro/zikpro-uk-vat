@@ -118,8 +118,11 @@ def prove_mfa_recorded_at_login():
 class _Filing:
 	"""Connected, open period, complete figures; records whether HMRC would be reached."""
 
-	def __init__(self, production):
+	browser = False
+
+	def __init__(self, production, browser=True):
 		self.posted = []
+		_Filing.browser = browser
 		conn = {**cockpit._connection(), "connected": True, "vrn_mismatch": False, "vrn": "567643603"}
 		boxes = {f"box{i}": 0 for i in range(1, 10)}
 		self.stubs = {
@@ -145,10 +148,19 @@ class _Filing:
 	def __exit__(self, *exc):
 		for k, v in self.saved.items():
 			setattr(cockpit, k, v)
+		frappe.session.data.pop("client_info", None)
+		_Filing.browser = False
+
+
+def _act_as(user):
+	"""Switch user and, as the page does on load, report the browser's details (or not)."""
+	frappe.set_user(user)
+	if _Filing.browser:
+		frappe.session.data["client_info"] = {"screen_width": 1440}
 
 
 def _direct(user):
-	frappe.set_user(user)
+	_act_as(user)
 	try:
 		return cockpit.submit_return(*PERIOD, finalised=True)
 	except frappe.PermissionError:
@@ -182,12 +194,15 @@ def prove_direct_filing_gates():
 		with _Filing(production=True) as f:
 			_direct(SYSM)
 			res["production_files_after_an_mfa_login"] = len(f.posted) == 1
+		with _Filing(production=True, browser=False) as f:
+			out = _direct(SYSM)
+			res["production_waits_for_browser_details"] = bool(out.get("browser_details_missing")) and not f.posted
 
 		# The approver path meets the same gate.
 		with _Filing(production=True) as f:
 			frappe.set_user(PREP)
 			draft = cockpit.prepare_return(*PERIOD)["return_name"]
-			frappe.set_user(APPR)
+			_act_as(APPR)
 			out = cockpit.approve_and_submit(draft, finalised=True)
 			res["approver_needs_a_recorded_mfa_login"] = bool(out.get("mfa_required")) and not f.posted
 			_login(APPR, otp="123456")

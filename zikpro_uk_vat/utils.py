@@ -1,5 +1,4 @@
 import frappe
-import time
 from datetime import datetime, timezone
 from frappe.twofactor import should_run_2fa
 
@@ -77,19 +76,6 @@ def update_client_info(screen_width, screen_height, color_depth, pixel_ratio, ti
 
 #     except Exception:
 #         frappe.log_error("on_login_handler Error", frappe.get_traceback())
-
-def set_default_client_info(doc, method):
-    """Fallback client info on login until the browser reports real values. Uses the
-    same keys the frozen header reads, with deliberately off-by-one values (1921x1081,
-    depth 25) so a fallback is DETECTABLE in the Gov-Client-Screens header rather than
-    indistinguishable from a real 1920x1080 device."""
-    if not frappe.session.data.get('client_info') and not frappe.cache().hget(CLIENT_INFO_CACHE, frappe.session.user):
-        _store_client_info({
-            'screen_width': 1921, 'screen_height': 1081, 'pixel_ratio': 1, 'color_depth': 25,
-            'width': 1921, 'height': 1081, 'scaling': 1,
-            'timezone_offset': -time.timezone // 3600,
-            'is_fallback': True,
-        })
 
 def get_client_info():
     """Retrieve stored client information"""

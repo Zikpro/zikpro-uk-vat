@@ -241,9 +241,6 @@ on_login = ["zikpro_uk_vat.utils.record_login_mfa"]
 # ---------------
 # Hook on document methods and events
 doc_events = {
-    "User": {
-        "on_login": "zikpro_uk_vat.utils.set_default_client_info"
-    },
     # M0-A SEC-3: the frozen api.py logs the full HMRC request headers (Bearer
     # token + Gov-Client PII) to Error Log on every call (api.py:279). Redact
     # every Error Log at insert time instead of editing the frozen line — this

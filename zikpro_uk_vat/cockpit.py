@@ -140,7 +140,7 @@ def _mfa_refusal(c):
 	the user's multi-factor login, so both must be true: 2FA applies to this user, and this login
 	confirmed a code (utils.record_login_mfa). Called from _file_to_hmrc, so every filing path
 	meets it. Sandbox is left open so pilots do not need 2FA configured."""
-	if not _hmrc_production(c["settings"]):
+	if not _hmrc_production(c.get("settings")):
 		return None
 	user = frappe.session.user
 	if user == "Administrator":
@@ -168,6 +168,28 @@ def _mfa_refusal(c):
 
 
 VAT_SETTINGS = "VAT Settings"
+def _browser_refusal(c):
+	"""Why a PRODUCTION filing must wait for the browser, or None. The approved header code falls
+	back to a made-up 1920x1080 screen and UTC when the page has not reported the real ones
+	(utils.update_client_info), and HMRC requires the real values."""
+	if not _hmrc_production(c.get("settings")) or frappe.session.data.get("client_info"):
+		return None
+	return {
+		"ok": False,
+		"browser_details_missing": True,
+		"message": (
+			"Reload this page, then retry. HMRC requires your screen and time-zone details with a "
+			"live filing, and your browser has not sent them yet."
+		),
+	}
+
+
+def _filing_refusal(c):
+	"""What stops THIS user filing live right now, or None. The filing chokepoint and the
+	readiness list both use it, so the screen says it before the button is pressed."""
+	return _mfa_refusal(c) or _browser_refusal(c)
+
+
 GLOBAL_DEFAULTS = "Global Defaults"
 SALES_INVOICE = "Sales Invoice"
 PURCHASE_INVOICE = "Purchase Invoice"
@@ -488,6 +510,13 @@ def _readiness(c):
 				 "detail": ("Checked automatically before each filing." if public
 							else "May be inaccurate on a local host; validated at filing.")})
 	return rows
+	if is_prod:
+		for key, label, refusal in (
+			("login", "Two-factor login", _mfa_refusal(c)),
+			("browser", "Browser details for HMRC", _browser_refusal(c)),
+		):
+			rows.append({"key": key, "label": label, "status": "bad" if refusal else "ok",
+						 "detail": refusal["message"] if refusal else ""})
 
 
 @frappe.whitelist()
@@ -1716,7 +1745,7 @@ def _hmrc_return_payload(period_key, b):
 def _file_to_hmrc(c, period_key, b):
 	"""POST the 9 boxes to HMRC and normalise the response. Shared by the one-shot
 	submit_return and the approver flow. Returns {ok, receipt} or {ok:False, ...}."""
-	refusal = _mfa_refusal(c)
+	refusal = _filing_refusal(c)
 	if refusal:
 		return refusal
 	# A2 GATE, enforced at the CHOKEPOINT so no filing path can bypass it (previously only

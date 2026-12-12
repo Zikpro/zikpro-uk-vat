@@ -1,6 +1,6 @@
 """F3 regression guard: the FROZEN get_fraud_prevention_headers must emit the REAL device in
 Gov-Client-Screens / Window-Size / colour-depth when client_info is populated — never the
-1920x1080 (or 1921x1081 detectable-fallback) default. Guards against the class of bug where a
+1920x1080 default. Guards against the class of bug where a
 key-mismatch froze the header at the spec example (HMRC's "no variation" complaint).
 
 Read-only: imports the frozen generator and asserts its output; does NOT modify api.py. The
@@ -37,7 +37,7 @@ def run():
 		if saved[name] is not None:
 			setattr(api, name, fn)
 
-	# A REAL device — deliberately not 1920x1080 and not the 1921x1081 fallback.
+	# A REAL device — deliberately not the 1920x1080 default.
 	frappe.session.data["client_info"] = {
 		"screen_width": 2560, "screen_height": 1440, "pixel_ratio": 2, "color_depth": 30,
 		"width": 1600, "height": 900, "timezone_offset": 0,
@@ -52,15 +52,13 @@ def run():
 		check("Screens colour-depth 30", "colour-depth=30" in scr)
 		check("Screens scaling-factor 2", "scaling-factor=2" in scr)
 		check("Screens NOT default 1920", "width=1920" not in scr)
-		check("Screens NOT detectable-fallback 1921", "width=1921" not in scr)
 		check("Window reflects real 1600x900", "width=1600" in win and "height=900" in win)
 		check("Connection-Method WEB_APP_VIA_SERVER", h.get("Gov-Client-Connection-Method") == "WEB_APP_VIA_SERVER")
 
-		# And the fallback IS detectable (empty client_info -> not a real 1920x1080 device).
+		# Empty client_info -> the generator's own 1920x1080 default. It must never reach a live
+		# filing: cockpit._browser_refusal holds it back (proven in tests/test_fph.py).
 		frappe.session.data["client_info"] = {}
 		hf = api.get_fraud_prevention_headers() or {}
-		# frozen default is 1920; the login fallback (utils.set_default_client_info) uses 1921 —
-		# either way the point is the generator does not fabricate a *real* device silently.
 		check("fallback screens present", bool(hf.get("Gov-Client-Screens")))
 	finally:
 		for name, fn in saved.items():

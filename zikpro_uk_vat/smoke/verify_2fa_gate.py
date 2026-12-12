@@ -8,7 +8,7 @@ carry a genuine MFA event, and the frozen Gov-Client-Multi-Factor header is trut
 """
 import inspect, frappe
 from zikpro_uk_vat import cockpit as ck
-from zikpro_uk_vat import api, utils
+from zikpro_uk_vat import utils
 
 ROLE = "ZZ 2FA Test Role"
 USER = "zz_2fa_test@example.com"
@@ -44,12 +44,12 @@ def run():
 		check("Administrator is exempt (documented) -> False", ck._two_factor_active("Administrator") is False)
 
 		# Filing guard wiring (production + no 2FA blocks).
-		check("every filing path meets the MFA gate (_file_to_hmrc)", "_mfa_refusal(c)" in inspect.getsource(ck._file_to_hmrc))
+		check("every filing path meets the MFA gate (_file_to_hmrc)", "_filing_refusal(c)" in inspect.getsource(ck._file_to_hmrc)
+			  and "_mfa_refusal(c)" in inspect.getsource(ck._filing_refusal))
 
 		# Nabeel's store + frozen header: timestamp write -> populated header.
 		utils.update_mfa_timestamp(USER)
 		check("User MFA Timestamp written", bool(frappe.db.exists("User MFA Timestamp", {"user": USER})))
-		hdr = api.get_mfa_header_for(USER) if hasattr(api, "get_mfa_header_for") else None
 		# get_mfa_header reads frappe.session.user; assert the store+format directly instead.
 		ts = frappe.db.get_value("User MFA Timestamp", {"user": USER}, "last_login")
 		check("MFA timestamp is a real datetime", bool(ts))

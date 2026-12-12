@@ -13,15 +13,16 @@ claim. Run: bench --site <site> run-tests --module \
   zikpro_uk_vat.tests.test_permissions
 """
 
+import unittest
+
 import frappe
-from frappe.tests.utils import FrappeTestCase
 
 from zikpro_uk_vat import cockpit, security
 
 _TEST_USER = "vat_nonadmin@example.com"
 
 
-class TestCockpitPermissions(FrappeTestCase):
+class TestCockpitPermissions(unittest.TestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
@@ -89,9 +90,11 @@ class TestCockpitPermissions(FrappeTestCase):
 		# Sanity/oracle check: the gate is not simply "always throw". A privileged
 		# user must pass — otherwise the block tests above prove nothing.
 		frappe.set_user("Administrator")
-		# Should not raise.
-		cockpit._require("read")
-		cockpit._require("write")
+		for ptype in ("read", "write"):
+			try:
+				cockpit._require(ptype)
+			except frappe.PermissionError:
+				self.fail(f"Administrator was refused {ptype}")
 
 
 def prove_b29():
@@ -710,7 +713,7 @@ def prove_readiness():
 	res["has_all_rows"] = {"connection", "environment", "host", "fph"}.issubset(rows.keys())
 	res["env_row"] = rows.get("environment", {}).get("status") in ("ok", "warn")
 
-	orig_pub = _c._is_public_host
+	orig_pub, orig_prod = _c._is_public_host, _c._hmrc_production
 	try:
 		_c._is_public_host = lambda: False  # simulate localhost
 		hs = {r["key"]: r for r in _c._readiness({"environment": "Sandbox", "can_connect": True})}
@@ -720,8 +723,17 @@ def prove_readiness():
 		_c._is_public_host = lambda: True  # simulate a public host
 		hpub = {r["key"]: r for r in _c._readiness({"environment": "Production", "connected": True})}
 		res["public_host_ok"] = hpub["host"]["status"] == "ok"
+
+		# What stops this user filing live is said here, before the button, not only after it.
+		_c._hmrc_production = lambda *a, **k: True
+		live = {r["key"]: r for r in _c._readiness({"environment": "Production", "connected": True})}
+		res["live_login_blocker_shown"] = (
+			live["login"]["status"] == "bad" and "named System Manager" in live["login"]["detail"])
+		res["live_browser_row_shown"] = "browser" in live
+		res["sandbox_has_no_live_rows"] = "login" not in hs
 	finally:
 		_c._is_public_host = orig_pub
+		_c._hmrc_production = orig_prod
 
 	passed = sum(1 for v in res.values() if v)
 	print(f"READINESS PROOF {passed}/{len(res)}: {res}", flush=True)

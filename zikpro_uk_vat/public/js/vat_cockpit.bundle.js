@@ -133,12 +133,19 @@ window.mount_vat_cockpit = function (el) {
 			current() {
 				return this.tabs.find((t) => t.key === this.active) || this.tabs[0];
 			},
+			filingBlockers() {
+				// What would stop THIS user filing live right now — said before the button.
+				return (this.conn?.readiness || []).filter(
+					(r) => ["login", "browser"].includes(r.key) && r.status === "bad"
+				);
+			},
 		},
 		watch: {
 			active(tab) {
 				// Lazy-load each screen's data the first time its tab is opened.
 				if (tab === "reports" && !this.txnLoaded) this.loadReports();
 				if (tab === "prepare" && !this.prepLoaded) this.loadPrepObligations();
+				if (tab === "prepare") this.loadConnection();
 				if (tab === "prepare" && this.userRoles.is_approver) this.loadPendingApprovals();
 				if (tab === "history" && !this.histLoaded) this.loadHistory();
 				if (tab === "settings" && !this.setLoaded) this.loadSettings();
@@ -1270,6 +1277,7 @@ window.mount_vat_cockpit = function (el) {
 					<!-- APPROVER queue: returns a preparer sent for approval (SEC-11 SoD) -->
 					<div v-if="userRoles.is_approver && (pendingApprovals.length || approvedReceipt)" class="vc-section" style="margin-bottom:22px">
 						<div class="vc-section-head">Awaiting your approval</div>
+						<div v-for="b in filingBlockers" :key="b.key" class="vc-note warn"><b>{{ b.label }}:</b> {{ b.detail }}</div>
 						<div v-if="approvedReceipt" class="vc-note ok-note">
 							✓ Approved and filed to HMRC.
 							<span v-if="approvedReceipt.formBundleNumber">Receipt: {{ approvedReceipt.formBundleNumber }}.</span>
@@ -1477,6 +1485,7 @@ window.mount_vat_cockpit = function (el) {
 									</div>
 									<!-- SYSTEM MANAGER (admin direct file) -->
 									<template v-else>
+										<div v-for="b in filingBlockers" :key="b.key" class="vc-note warn"><b>{{ b.label }}:</b> {{ b.detail }}</div>
 										<label class="vc-declare">
 											<input type="checkbox" v-model="declared" />
 											I confirm the information is true and complete. Submitting a false declaration is a legal offence and can result in prosecution.

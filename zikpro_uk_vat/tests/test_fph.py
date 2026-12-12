@@ -12,7 +12,7 @@ capture JS; api.py stays byte-frozen. Run:
 
 import frappe
 
-from zikpro_uk_vat import api, utils
+from zikpro_uk_vat import api, cockpit, utils
 
 
 def _screens():
@@ -43,11 +43,22 @@ def prove_fph():
 	utils.update_client_info(1440, 900, 24, 1.5, 0)
 	res["fractional_ratio"] = _screens()[0] == "width=1440&height=900&scaling-factor=1.5&colour-depth=24"
 
-	# fallback is DETECTABLE (1921x1081), never indistinguishable from a real 1920x1080
+	# With nothing reported the approved header code invents 1920x1080, so a LIVE filing must
+	# wait for the browser; sandbox stays open.
 	frappe.cache().hdel(utils.CLIENT_INFO_CACHE, user)
 	frappe.session.data.pop("client_info", None)
-	utils.set_default_client_info(None, None)
-	res["fallback_detectable"] = _screens()[0] == "width=1921&height=1081&scaling-factor=1&colour-depth=25"
+	real = cockpit._hmrc_production
+	try:
+		cockpit._hmrc_production = lambda *a, **k: True
+		res["live_filing_waits_for_the_browser"] = bool(
+			(cockpit._browser_refusal({"settings": None}) or {}).get("browser_details_missing"))
+		utils.update_client_info(1440, 900, 24, 1, 0)
+		res["live_filing_goes_once_reported"] = cockpit._browser_refusal({"settings": None}) is None
+		frappe.session.data.pop("client_info", None)
+		cockpit._hmrc_production = lambda *a, **k: False
+		res["sandbox_does_not_wait"] = cockpit._browser_refusal({"settings": None}) is None
+	finally:
+		cockpit._hmrc_production = real
 
 	frappe.cache().hdel(utils.CLIENT_INFO_CACHE, user)
 	frappe.session.data.pop("client_info", None)

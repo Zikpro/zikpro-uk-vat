@@ -81,8 +81,8 @@ override_whitelisted_methods = {
 #     "frappe.twofactor.confirm_otp_token": "zikpro_uk_vat.utils.patched_confirm_otp_token"
 # }
 # sprint-1: REMOVED broken login override — target `custom_login` is not implemented
-# (commented out in utils.py), which broke the /login path (CSRF/400s). MFA timestamp
-# is handled by custom_post_login (patch_login_manager) which stays FROZEN per FPH rule.
+# (commented out in utils.py), which broke the /login path (CSRF/400s). The MFA
+# timestamp is written by the on_login hook below (utils.record_login_mfa).
 # override_whitelisted_methods = {
 #     "login": "zikpro_uk_vat.utils.custom_login"
 # }
@@ -107,8 +107,6 @@ after_migrate = [
     # stale ref_doctype / phantom workspace links forever (seen on ziktax.frappe.cloud).
     "zikpro_uk_vat.install.resync_standard_ui_records",
 ]
-
-# after_install = "zikpro_uk_vat.utils.create_initial_records"
 
 after_install = "zikpro_uk_vat.install.after_install"
 
@@ -234,6 +232,10 @@ doctype_js = {
 # override_doctype_class = {
 # 	"ToDo": "custom_app.overrides.CustomToDo"
 # }
+
+# Frappe fires this from LoginManager.run_trigger, which reads the top-level hook only: an
+# `on_login` under doc_events is never called.
+on_login = ["zikpro_uk_vat.utils.record_login_mfa"]
 
 # Document Events
 # ---------------

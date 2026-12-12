@@ -12,23 +12,10 @@ Sales Invoice each run.
 import frappe
 
 from zikpro_uk_vat import cockpit as ck
+from zikpro_uk_vat.smoke import _fixtures as fx
 
-COMPANY = "Demo Company"
-VAT_ACCOUNT = "VAT - DC"
-PERIOD = ("2026-10-01", "2026-10-31")
-INV_DATE = "2026-10-15"
-
-
-def _template(title, rate):
-	full = f"{title} - DC"
-	if frappe.db.exists("Item Tax Template", full):
-		return full
-	t = frappe.new_doc("Item Tax Template")
-	t.title = title
-	t.company = COMPANY
-	t.append("taxes", {"tax_type": VAT_ACCOUNT, "tax_rate": rate})
-	t.insert(ignore_permissions=True)
-	return t.name
+PERIOD = ("2017-10-01", "2017-10-31")
+INV_DATE = "2017-10-15"
 
 
 def run():
@@ -39,11 +26,11 @@ def run():
 		results.append(ok)
 		print(f"[{'PASS' if ok else 'FAIL'}] {label}: got {got}, expected {expected}", flush=True)
 
-	std = _template("VAT 20", 20)
-	red = _template("VAT 5", 5)
-	zero = _template("VAT 0", 0)
-	exempt = _template("VAT Exempt", 0)
-	outside = _template("VAT Outside Scope", 0)
+	std = fx.tax_template("VAT 20", 20)
+	red = fx.tax_template("VAT 5", 5)
+	zero = fx.tax_template("VAT 0", 0)
+	exempt = fx.tax_template("VAT Exempt", 0)
+	outside = fx.tax_template("VAT Outside Scope", 0)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
 
 	# classify them in VAT Settings (outside-scope excluded from Box 6/7)
@@ -56,7 +43,7 @@ def run():
 		s.append("vat_treatments", {"item_tax_template": tmpl, "vat_treatment": treatment, "in_box_6_7": in67})
 	# ensure the VAT account is mapped so Box 1 computes
 	if not ck.vat_accounts(ck.OUTPUT_VAT):
-		s.append("vat_accounts", {"vat_type": ck.OUTPUT_VAT, "account": VAT_ACCOUNT})
+		s.append("vat_accounts", {"vat_type": ck.OUTPUT_VAT, "account": fx.vat_account()})
 	s.save(ignore_permissions=True)
 	frappe.db.set_value("VAT Settings", s.name, "vat_accounting_scheme", ck.ACCRUAL)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
@@ -71,14 +58,14 @@ def run():
 	#   VAT = 200 + 50 = 250
 	#   Box 6 (in-scope net) = 1000+1000+500+500 = 3000  (the 700 is excluded)
 	si = frappe.new_doc("Sales Invoice")
-	si.company = COMPANY
-	si.customer = "Harbour Retail Ltd"
+	si.company = fx.company()
+	si.customer = fx.customer()
 	si.set_posting_time = 1
 	si.posting_date = INV_DATE
 	si.due_date = INV_DATE
 	for tmpl, amount in ((std, 1000), (red, 1000), (zero, 500), (exempt, 500), (outside, 700)):
-		si.append("items", {"item_code": "SVC-CONSULT", "qty": 1, "rate": amount, "item_tax_template": tmpl})
-	si.append("taxes", {"charge_type": "On Net Total", "account_head": VAT_ACCOUNT, "description": "VAT", "rate": 20})
+		si.append("items", {"item_code": fx.item(tmpl), "qty": 1, "rate": amount, "item_tax_template": tmpl})
+	si.append("taxes", {"charge_type": "On Net Total", "account_head": fx.vat_account(), "description": "VAT", "rate": 20})
 	si.insert(ignore_permissions=True)
 	si.submit()
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
@@ -106,3 +93,4 @@ def run():
 	frappe.delete_doc("Sales Invoice", si.name, force=True, ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
 	print(f"\n=== TREATMENTS VERIFY: {sum(results)}/{len(results)} passed ===", flush=True)
+	return sum(results) == len(results)

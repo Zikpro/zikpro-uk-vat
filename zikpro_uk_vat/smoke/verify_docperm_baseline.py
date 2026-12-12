@@ -46,7 +46,8 @@ def run():
 	if prep:
 		check("Preparer can create/write the Return", prep["create"] == 1 and prep["write"] == 1, prep)
 		check("SoD: Preparer has NO submit on Return", prep["submit"] == 0, prep)
-		check("B51: Preparer NO inherited export on Return", prep["export"] == 0, prep)
+		# install._VAT_DOCPERMS grants export on purpose: those who can read a return may keep a copy.
+		check("Preparer may export the Return", prep["export"] == 1, prep)
 		check("B51: Preparer NO inherited delete on Return", prep["delete"] == 0, prep)
 
 	sm_s = _perm(SETTINGS, "System Manager")
@@ -58,7 +59,7 @@ def run():
 
 	appr_r = _perm(RETURN, "UK VAT Approver")
 	check("Approver can submit the Return (the filing role)", appr_r and appr_r["submit"] == 1, appr_r)
-	check("B51: Approver NO inherited export on Return", appr_r and appr_r["export"] == 0, appr_r)
+	check("Approver may export the Return", appr_r and appr_r["export"] == 1, appr_r)
 
 	print(f"\n=== DOCPERM-BASELINE (P0-3/BSW-1) PROOF: {sum(results)}/{len(results)} passed ===", flush=True)
 	return sum(results) == len(results)

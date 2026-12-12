@@ -1,13 +1,11 @@
 """A2 proof: the FPH pre-submit gate verdict logic (valid / invalid / unavailable).
 
 Unit-tests _fph_gate by stubbing the app-token fetch and HMRC validator response, and
-confirms approve_and_submit wires the gate (blocks on 'invalid').
+confirms the shared filing step stops on 'invalid'.
 
     bench --site erpnext.zikpro.local execute zikpro_uk_vat.smoke.verify_fph_gate.run
 """
 
-import types
-import frappe
 
 from zikpro_uk_vat import cockpit as ck
 
@@ -60,10 +58,14 @@ def run():
 		v, _ = ck._fph_gate("x")
 		check("validator unreachable -> unavailable", v == "unavailable")
 
-		# 5. approve_and_submit references the gate (integration wiring)
-		import inspect
-		src = inspect.getsource(ck.approve_and_submit)
-		check("approve_and_submit calls _fph_gate", "_fph_gate(" in src and "fph_blocked" in src)
+		# 5. both filing routes post through _file_to_hmrc, so a refused header check stops both
+		ck._filing_refusal, orig_refusal = (lambda c: None), ck._filing_refusal
+		ck._fph_gate, orig_gate = (lambda sn: ("invalid", "stub")), ck._fph_gate
+		try:
+			out = ck._file_to_hmrc({"settings": "x", "vrn": "567643603"}, "18A1", {})
+		finally:
+			ck._filing_refusal, ck._fph_gate = orig_refusal, orig_gate
+		check("a refused header check stops the filing", out.get("fph_blocked") and not out.get("ok"))
 	finally:
 		ck._fph_app_token = orig_token
 		ck.requests.get = orig_get

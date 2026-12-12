@@ -4,12 +4,15 @@
                                      blank) must not delete it and disconnect the business.
 * prove_adjustment_entries           amounts are refused in words, the form does not choose a box
                                      for the user, and a cancelled schedule says so.
+* prove_bad_debt_relief_repaid_once  a schedule acts once even when two payments pick it up, and
+                                     a payment's submit is never committed half way through.
 """
 
 import frappe
 from frappe.utils.password import get_decrypted_password
 
-from zikpro_uk_vat import cockpit
+from zikpro_uk_vat import cockpit, vat_adjustment_schedule
+from zikpro_uk_vat.tests import test_ledger_lifecycle as ledger
 
 TAG = "ADJTEST"
 
@@ -107,3 +110,53 @@ def prove_adjustment_entries():
 	finally:
 		frappe.db.rollback()
 	return _done("ADJUSTMENT ENTRIES", res)
+
+
+def prove_bad_debt_relief_repaid_once():
+	res, commits = {}, []
+	real_commit, real_get_all = frappe.db.commit, frappe.get_all
+	schedule = cockpit.VAT_ADJUSTMENT_SCHEDULE
+	ledger._cleanup()
+	try:
+		inv = ledger._mk_invoice(cockpit.SALES_INVOICE, "2017-05-15", 100).name
+		sched = frappe.new_doc(schedule)
+		sched.update({"company": ledger._company(), "schedule_type": "Bad Debt Relief", "trigger_date": "2017-06-01",
+					  "vat_box": "Box 4", "amount": 20, "reason": TAG, "reference_doctype": cockpit.SALES_INVOICE,
+					  "reference_name": inv})
+		sched.insert()
+		sched.submit()
+
+		def adjustments():
+			return frappe.db.count(cockpit.VAT_ADJUSTMENT, {"origin_name": inv, "docstatus": 1})
+
+		def status():
+			return frappe.db.get_value(schedule, sched.name, "status")
+
+		def stale_get_all(doctype, *args, **kwargs):
+			"""What a second, simultaneous run was told before the first one finished."""
+			if doctype == schedule and kwargs.get("pluck") == "name":
+				return [sched.name]
+			return real_get_all(doctype, *args, **kwargs)
+
+		frappe.db.commit = lambda *a, **k: commits.append(1)
+		vat_adjustment_schedule.generate_due_adjustments("2017-06-01")
+		res["relief_claimed"] = (adjustments(), status()) == (1, "Claimed")
+		frappe.get_all = stale_get_all
+		vat_adjustment_schedule.generate_due_adjustments("2017-06-01")
+		res["second_generation_run_claims_nothing"] = adjustments() == 1
+		frappe.get_all = real_get_all
+
+		frappe.db.set_value(cockpit.SALES_INVOICE, inv, "outstanding_amount", 0)
+		payment = frappe._dict(doctype="Payment Entry", references=[
+			frappe._dict(reference_doctype=cockpit.SALES_INVOICE, reference_name=inv)])
+		commits.clear()
+		vat_adjustment_schedule.reverse_bad_debt_on_recovery(payment)
+		res["relief_repaid"] = (adjustments(), status()) == (2, "Reversed")
+		frappe.get_all = stale_get_all
+		vat_adjustment_schedule.reverse_bad_debt_on_recovery(payment)
+		res["second_payment_repays_nothing"] = adjustments() == 2
+		res["payment_submit_is_not_committed_half_way"] = not commits
+	finally:
+		frappe.db.commit, frappe.get_all = real_commit, real_get_all
+		frappe.db.rollback()
+	return _done("BAD DEBT RELIEF", res)

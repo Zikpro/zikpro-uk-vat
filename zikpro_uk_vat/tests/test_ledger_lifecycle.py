@@ -266,6 +266,7 @@ def prove_filed():
 	res["si_not_claimed_before"] = frappe.db.get_value(c.SALES_INVOICE, si.name, "vat_status") == "Not claimed"
 
 	ret = frappe.new_doc("UK MTD VAT Return")
+	ret.flags.written_by_cockpit = True  # stands in for a cockpit filing
 	ret.company = _company()
 	ret.vrn = "193054661"
 	ret.reference_key = "18B2"
@@ -435,6 +436,7 @@ def prove_snapshot():
 	_mk_invoice(c.SALES_INVOICE, "2017-05-15", 1000)
 
 	ret = frappe.new_doc("UK MTD VAT Return")
+	ret.flags.written_by_cockpit = True  # stands in for a cockpit filing
 	ret.company = _company(); ret.vrn = "193054661"; ret.reference_key = "TESTSNAP"
 	ret.period_start_date = period[0]; ret.period_end_date = period[1]; ret.status = "Fulfilled"
 	for k, v in {"sales_vat_due_box1": 600, "eu_acquisition_vat_due_box2": 0, "total_vat_due_box3": 600,

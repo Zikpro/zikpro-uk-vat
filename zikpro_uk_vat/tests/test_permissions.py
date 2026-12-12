@@ -785,6 +785,7 @@ def prove_filed_environment():
 	d.reference_key = "ENVTEST-BACKFILL-K"
 	d.form_bundle_number = "ENVTEST-BACKFILL-B"
 	d.flags.ignore_mandatory = True
+	d.flags.written_by_cockpit = True
 	d.insert(ignore_permissions=True)
 	_f.db.set_value("UK MTD VAT Return", d.name, "filed_environment", None, update_modified=False)
 	_f.db.commit()

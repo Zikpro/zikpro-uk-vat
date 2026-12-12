@@ -1785,6 +1785,7 @@ def _record_submission(conn, period_key, from_date, to_date, boxes, receipt):
 	"""
 	try:
 		doc = frappe.new_doc(UK_MTD_VAT_RETURN)
+		doc.flags.written_by_cockpit = True
 		doc.company = conn.get("company")
 		doc.vrn = conn.get("vrn")
 		doc.reference_key = period_key
@@ -1883,6 +1884,7 @@ def prepare_return(period_key, from_date, to_date):
 	b = fig["boxes"]
 	draft_name = frappe.db.get_value(UK_MTD_VAT_RETURN, {"reference_key": period_key, "docstatus": 0}, "name")
 	doc = frappe.get_doc(UK_MTD_VAT_RETURN, draft_name) if draft_name else frappe.new_doc(UK_MTD_VAT_RETURN)
+	doc.flags.written_by_cockpit = True
 	doc.company = c["company"]
 	doc.vrn = c["vrn"]
 	doc.reference_key = period_key
@@ -2030,6 +2032,7 @@ def approve_and_submit(return_name, finalised=False):
 		return res
 	receipt = res["receipt"]
 	try:
+		doc.flags.written_by_cockpit = True
 		_apply_boxes(doc, b)
 		doc.submitted_payload = frappe.as_json(_hmrc_return_payload(period_key, b))
 		_apply_receipt(doc, receipt)

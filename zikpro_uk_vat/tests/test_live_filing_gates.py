@@ -3,6 +3,12 @@
 * prove_mfa_recorded_at_login — HMRC's Gov-Client-Multi-Factor header is built from
   `User MFA Timestamp`. It must be written by Frappe's own login dispatch, only for a login
   that confirmed a one-time code, and in UTC.
+* prove_direct_filing_gates — the one-shot `submit_return` is for a System Manager only, and no
+  production filing leaves without a recorded MFA login, whichever path it takes.
+* prove_return_refuses_hand_edits — a return's HMRC receipt and approval fields can be written
+  by the cockpit only; `read_only` protects the form, not the API.
+
+Nothing here contacts HMRC: the POST is stubbed and the stub records whether it was reached.
 """
 
 import datetime
@@ -107,3 +113,132 @@ def prove_mfa_recorded_at_login():
 		_set_2fa(before or 0)
 		frappe.db.rollback()
 	return _done("MFA AT LOGIN", res)
+
+
+class _Filing:
+	"""Connected, open period, complete figures; records whether HMRC would be reached."""
+
+	def __init__(self, production):
+		self.posted = []
+		conn = {**cockpit._connection(), "connected": True, "vrn_mismatch": False, "vrn": "567643603"}
+		boxes = {f"box{i}": 0 for i in range(1, 10)}
+		self.stubs = {
+			"_connection": lambda *a, **k: conn,
+			"get_return": lambda period_key: {"ok": True, "filed": False},
+			"get_return_figures": lambda *a, **k: {"ok": True, "blocking": False, "boxes": boxes, "warnings": []},
+			"_fph_gate": lambda settings: ("valid", "VALID_HEADERS"),
+			"_hmrc_production": lambda *a, **k: production,
+			"_sandbox_post": self._post,
+			"_record_submission": lambda *a, **k: "STUB",
+		}
+
+	def _post(self, settings, path, payload):
+		self.posted.append(payload)
+		raise cockpit.requests.RequestException("stubbed: would have reached HMRC")
+
+	def __enter__(self):
+		self.saved = {k: getattr(cockpit, k) for k in self.stubs}
+		for k, v in self.stubs.items():
+			setattr(cockpit, k, v)
+		return self
+
+	def __exit__(self, *exc):
+		for k, v in self.saved.items():
+			setattr(cockpit, k, v)
+
+
+def _direct(user):
+	frappe.set_user(user)
+	try:
+		return cockpit.submit_return(*PERIOD, finalised=True)
+	except frappe.PermissionError:
+		return {"ok": False, "refused": True}
+	finally:
+		frappe.set_user("Administrator")
+
+
+def prove_direct_filing_gates():
+	res = {}
+	before = frappe.db.get_single_value("System Settings", "enable_two_factor_auth")
+	_setup()
+	try:
+		_set_2fa(True)
+		_login(PREP, otp="123456")
+		with _Filing(production=False) as f:
+			res["preparer_cannot_file_directly"] = bool(_direct(PREP).get("refused")) and not f.posted
+		with _Filing(production=False) as f:
+			_direct(SYSM)
+			res["solo_admin_can_file_in_sandbox"] = len(f.posted) == 1
+
+		with _Filing(production=True) as f:
+			out = _direct(SYSM)
+			res["production_needs_a_recorded_mfa_login"] = bool(out.get("mfa_required")) and not f.posted
+		_login(SYSM, otp="123456")
+		with _Filing(production=True) as f:
+			_direct(SYSM)
+			res["production_files_after_an_mfa_login"] = len(f.posted) == 1
+
+		# The approver path meets the same gate.
+		with _Filing(production=True) as f:
+			frappe.set_user(PREP)
+			draft = cockpit.prepare_return(*PERIOD)["return_name"]
+			frappe.set_user(APPR)
+			out = cockpit.approve_and_submit(draft, finalised=True)
+			res["approver_needs_a_recorded_mfa_login"] = bool(out.get("mfa_required")) and not f.posted
+			_login(APPR, otp="123456")
+			cockpit.approve_and_submit(draft, finalised=True)
+			res["approver_files_after_an_mfa_login"] = len(f.posted) == 1
+	finally:
+		frappe.set_user("Administrator")
+		_clean_returns()
+		_set_2fa(before or 0)
+		frappe.db.commit()  # prepare_return commits, so the clean-up must as well
+	return _done("DIRECT FILING GATES", res)
+
+
+def _refused(fn):
+	try:
+		fn()
+		return False
+	except frappe.PermissionError:
+		return True
+
+
+def prove_return_refuses_hand_edits():
+	from frappe.client import insert, set_value, submit
+
+	res = {}
+	_setup()
+	try:
+		with _Filing(production=False):
+			frappe.set_user(PREP)
+			draft = cockpit.prepare_return(*PERIOD)["return_name"]
+		res["cockpit_can_still_prepare"] = bool(draft)
+
+		res["preparer_cannot_type_a_receipt"] = _refused(
+			lambda: set_value(RETURN, draft, "form_bundle_number", FAKE_RECEIPT))
+		# The preparer's name is what stops a person approving their own return.
+		res["preparer_cannot_reassign_prepared_by"] = _refused(
+			lambda: set_value(RETURN, draft, "prepared_by", "Administrator"))
+		res["preparer_cannot_change_a_box"] = _refused(
+			lambda: set_value(RETURN, draft, "net_vat_due_box5", 12345))
+		forged = {"doctype": RETURN, "vrn": "567643603", "reference_key": PERIOD[0],
+				  "form_bundle_number": FAKE_RECEIPT, "flags": {"written_by_cockpit": 1}}
+		res["preparer_cannot_insert_a_filed_return"] = _refused(lambda: insert(dict(forged)))
+
+		frappe.set_user(APPR)
+		res["approver_cannot_type_a_receipt"] = _refused(
+			lambda: set_value(RETURN, draft, "form_bundle_number", FAKE_RECEIPT))
+		res["approver_cannot_submit_without_hmrc"] = _refused(lambda: submit(frappe.get_doc(RETURN, draft).as_dict()))
+		frappe.set_user("Administrator")
+		res["nothing_marked_filed"] = not frappe.db.exists(
+			RETURN, {"reference_key": PERIOD[0], "form_bundle_number": FAKE_RECEIPT})
+
+		# A save that changes nothing the product owns still works.
+		frappe.set_user(PREP)
+		res["unchanged_save_passes"] = not _refused(frappe.get_doc(RETURN, draft).save)
+	finally:
+		frappe.set_user("Administrator")
+		_clean_returns()
+		frappe.db.commit()  # prepare_return commits, so the clean-up must as well
+	return _done("RETURN HAND EDITS", res)

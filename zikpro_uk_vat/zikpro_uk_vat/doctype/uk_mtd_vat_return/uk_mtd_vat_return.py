@@ -6,6 +6,13 @@ from frappe import _
 from frappe.model.document import Document
 
 
+def _comparable(df, value):
+	"""The stored form of a value, so a form or API save that sends "600" for 600.0 is no change."""
+	if value in (None, ""):
+		value = 0 if df.fieldtype in frappe.model.numeric_fieldtypes else None
+	return value if value is None else frappe.utils.cast(df.fieldtype, value)
+
+
 class UKMTDVATReturn(Document):
 	"""A VAT return as filed with HMRC — a legal declaration, hence submittable.
 
@@ -15,6 +22,7 @@ class UKMTDVATReturn(Document):
 	"""
 
 	def validate(self):
+		self._refuse_a_hand_edit()
 		# One LIVE return per VRN+period. Deliberately enforced here rather than with
 		# a `unique` field: a unique field on a submittable DocType always breaks
 		# Amend, because the amended draft copies the value verbatim (broadcast B15).
@@ -40,6 +48,29 @@ class UKMTDVATReturn(Document):
 				title=_("Already Filed"),
 			)
 
+	def _refuse_a_hand_edit(self):
+		"""Only the cockpit writes a return. `read_only` locks the form, not the API, so without
+		this a Preparer could type an HMRC receipt number (before_submit then accepts the return
+		as filed) or change `prepared_by` (which stops people approving their own return)."""
+		if self.flags.written_by_cockpit:
+			return
+		before = self.get_doc_before_save()
+		if not before:
+			frappe.throw(
+				_("VAT returns are created from the VAT cockpit, not by hand or by import."),
+				frappe.PermissionError,
+			)
+		for df in self.meta.fields:
+			if not df.read_only or df.fieldtype in frappe.model.no_value_fields:
+				continue
+			if _comparable(df, self.get(df.fieldname)) != _comparable(df, before.get(df.fieldname)):
+				frappe.throw(
+					_("{0} is recorded by the VAT cockpit and cannot be changed by hand.").format(
+						frappe.bold(_(df.label or df.fieldname))
+					),
+					frappe.PermissionError,
+				)
+
 	def before_submit(self):
 		# SoD / direct-submit guard (B58/B93). A VAT return is a legal declaration that
 		# only legitimately reaches docstatus=1 AFTER HMRC has accepted it via the cockpit
@@ -47,7 +78,8 @@ class UKMTDVATReturn(Document):
 		# receipt BEFORE submitting. A raw frappe.client.submit / run_doc_method on a bare
 		# draft would otherwise mark a return "filed" with no HMRC submission — and, on the
 		# approver flow, walk straight past the preparer/approver segregation of duties.
-		# The HMRC form bundle number is the un-fakeable proof of a real filing, so require it.
+		# The HMRC form bundle number proves a real filing (only the cockpit can write it, see
+		# _refuse_a_hand_edit), so require it.
 		if not self.form_bundle_number:
 			frappe.throw(
 				_(

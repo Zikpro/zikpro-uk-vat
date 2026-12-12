@@ -8,40 +8,25 @@ app omits classification.
 import frappe
 
 from zikpro_uk_vat import cockpit as ck
+from zikpro_uk_vat.smoke import _fixtures as fx
 
-COMPANY = "Demo Company"
-VAT_ACCOUNT = "VAT - DC"
-PERIOD = ("2026-11-01", "2026-11-30")
-INV_DATE = "2026-11-15"
-CUSTOMER = "Harbour Retail Ltd"
-ITEM = "SVC-CONSULT"
-
-
-def _template(title, rate):
-	full = f"{title} - DC"
-	if frappe.db.exists("Item Tax Template", full):
-		return full
-	t = frappe.new_doc("Item Tax Template")
-	t.title = title
-	t.company = COMPANY
-	t.append("taxes", {"tax_type": VAT_ACCOUNT, "tax_rate": rate})
-	t.insert(ignore_permissions=True)
-	return t.name
+PERIOD = ("2017-11-01", "2017-11-30")
+INV_DATE = "2017-11-15"
 
 
 def _si(lines):
 	si = frappe.new_doc("Sales Invoice")
-	si.company = COMPANY
-	si.customer = CUSTOMER
+	si.company = fx.company()
+	si.customer = fx.customer()
 	si.set_posting_time = 1
 	si.posting_date = INV_DATE
 	si.due_date = INV_DATE
 	for tmpl, amount in lines:
-		row = {"item_code": ITEM, "qty": 1, "rate": amount}
+		row = {"item_code": fx.item(tmpl), "qty": 1, "rate": amount}
 		if tmpl:  # None => a bare line, no VAT classification (the B92 case)
 			row["item_tax_template"] = tmpl
 		si.append("items", row)
-	si.append("taxes", {"charge_type": "On Net Total", "account_head": VAT_ACCOUNT, "description": "VAT", "rate": 20})
+	si.append("taxes", {"charge_type": "On Net Total", "account_head": fx.vat_account(), "description": "VAT", "rate": 20})
 	si.insert(ignore_permissions=True)
 	si.submit()
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
@@ -62,8 +47,8 @@ def run():
 		results.append(bool(cond))
 		print(f"[{'PASS' if cond else 'FAIL'}] {label}", flush=True)
 
-	std = _template("VAT 20", 20)
-	exempt = _template("VAT Exempt", 0)
+	std = fx.tax_template("VAT 20", 20)
+	exempt = fx.tax_template("VAT Exempt", 0)
 
 	# Configure VAT Settings: standard + exempt classified, VAT account mapped, accrual.
 	s = frappe.get_doc("VAT Settings", ck._connection()["settings"])
@@ -71,7 +56,7 @@ def run():
 	s.append("vat_treatments", {"item_tax_template": std, "vat_treatment": "Standard rated", "in_box_6_7": 1})
 	s.append("vat_treatments", {"item_tax_template": exempt, "vat_treatment": "Exempt", "in_box_6_7": 1})
 	if not ck.vat_accounts(ck.OUTPUT_VAT):
-		s.append("vat_accounts", {"vat_type": ck.OUTPUT_VAT, "account": VAT_ACCOUNT})
+		s.append("vat_accounts", {"vat_type": ck.OUTPUT_VAT, "account": fx.vat_account()})
 	s.save(ignore_permissions=True)
 	frappe.db.set_value("VAT Settings", s.name, "vat_accounting_scheme", ck.ACCRUAL)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable

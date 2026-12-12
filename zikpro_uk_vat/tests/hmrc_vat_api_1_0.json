@@ -1,0 +1,141 @@
+{
+ "_source": {
+  "what": "HMRC VAT (MTD) API 1.0, endpoints 'Submit VAT return for period' and 'View VAT return'",
+  "url": "https://github.com/hmrc/vat-api/blob/3bbb76d593824ea5c35484bafe8c2053bf56ca68/resources/public/api/conf/1.0/application.yaml",
+  "commit_date": "2026-12-09",
+  "fetched": "2026-12-12",
+  "licence": "Apache-2.0, HM Revenue & Customs",
+  "note": "HMRC's own words and figures. Never regenerate this file from our output."
+ },
+ "submit_examples": {
+  "example-1": {
+   "periodKey": "A001",
+   "vatDueSales": 105.5,
+   "vatDueAcquisitions": -100.45,
+   "totalVatDue": 5.05,
+   "vatReclaimedCurrPeriod": 105.15,
+   "netVatDue": 100.1,
+   "totalValueSalesExVAT": 300,
+   "totalValuePurchasesExVAT": 300,
+   "totalValueGoodsSuppliedExVAT": 3000,
+   "totalAcquisitionsExVAT": 3000,
+   "finalised": true
+  },
+  "example-2": {
+   "periodKey": "#001",
+   "vatDueSales": 100,
+   "vatDueAcquisitions": 100,
+   "totalVatDue": 200,
+   "vatReclaimedCurrPeriod": 100,
+   "netVatDue": 100,
+   "totalValueSalesExVAT": 500,
+   "totalValuePurchasesExVAT": 500,
+   "totalValueGoodsSuppliedExVAT": 500,
+   "totalAcquisitionsExVAT": 500,
+   "finalised": true
+  }
+ },
+ "view_examples": {
+  "example-1": {
+   "periodKey": "A001",
+   "vatDueSales": 105.5,
+   "vatDueAcquisitions": -100.45,
+   "totalVatDue": 5.05,
+   "vatReclaimedCurrPeriod": 105.15,
+   "netVatDue": 100.1,
+   "totalValueSalesExVAT": 300,
+   "totalValuePurchasesExVAT": 300,
+   "totalValueGoodsSuppliedExVAT": 3000,
+   "totalAcquisitionsExVAT": 3000
+  },
+  "example-2": {
+   "periodKey": "#001",
+   "vatDueSales": 100,
+   "vatDueAcquisitions": 100,
+   "totalVatDue": 200,
+   "vatReclaimedCurrPeriod": 100,
+   "netVatDue": 100,
+   "totalValueSalesExVAT": 500,
+   "totalValuePurchasesExVAT": 500,
+   "totalValueGoodsSuppliedExVAT": 500,
+   "totalAcquisitionsExVAT": 500
+  }
+ },
+ "required": [
+  "periodKey",
+  "vatDueSales",
+  "vatDueAcquisitions",
+  "totalVatDue",
+  "vatReclaimedCurrPeriod",
+  "netVatDue",
+  "totalValueSalesExVAT",
+  "totalValuePurchasesExVAT",
+  "totalValueGoodsSuppliedExVAT",
+  "totalAcquisitionsExVAT",
+  "finalised"
+ ],
+ "fields": {
+  "periodKey": {
+   "type": "string",
+   "minLength": 4,
+   "maxLength": 4
+  },
+  "vatDueSales": {
+   "type": "number",
+   "multipleOf": 0.01,
+   "minimum": -9999999999999.99,
+   "maximum": 9999999999999.99
+  },
+  "vatDueAcquisitions": {
+   "type": "number",
+   "multipleOf": 0.01,
+   "minimum": -9999999999999.99,
+   "maximum": 9999999999999.99
+  },
+  "totalVatDue": {
+   "type": "number",
+   "multipleOf": 0.01,
+   "minimum": -9999999999999.99,
+   "maximum": 9999999999999.99
+  },
+  "vatReclaimedCurrPeriod": {
+   "type": "number",
+   "multipleOf": 0.01,
+   "minimum": -9999999999999.99,
+   "maximum": 9999999999999.99
+  },
+  "netVatDue": {
+   "type": "number",
+   "multipleOf": 0.01,
+   "minimum": 0,
+   "maximum": 99999999999.99
+  },
+  "totalValueSalesExVAT": {
+   "type": "number",
+   "minimum": -9999999999999,
+   "maximum": 9999999999999
+  },
+  "totalValuePurchasesExVAT": {
+   "type": "number",
+   "minimum": -9999999999999,
+   "maximum": 9999999999999
+  },
+  "totalValueGoodsSuppliedExVAT": {
+   "type": "number",
+   "minimum": -9999999999999,
+   "maximum": 9999999999999
+  },
+  "totalAcquisitionsExVAT": {
+   "type": "number",
+   "minimum": -9999999999999,
+   "maximum": 9999999999999
+  },
+  "finalised": {
+   "type": "boolean"
+  }
+ },
+ "rules": {
+  "VAT_TOTAL_VALUE": "totalVatDue should be equal to vatDueSales + vatDueAcquisitions",
+  "VAT_NET_VALUE": "netVatDue should be the difference between the largest and the smallest values among totalVatDue and vatReclaimedCurrPeriod"
+ }
+}

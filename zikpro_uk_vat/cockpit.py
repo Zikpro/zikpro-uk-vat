@@ -2299,16 +2299,20 @@ def compute_boxes(sales, purchases, eu=None, reverse_charge=None):
 	box4 = sum(p["vat"] for p in purchases) + rc # VAT reclaimed on purchases (+ reverse-charge input)
 	box6 = sum(s["net"] for s in sales)          # total value of sales ex-VAT
 	box7 = sum(p["net"] for p in purchases)      # total value of purchases ex-VAT
-	box3 = box1 + box2                           # total VAT due
-	box5 = abs(box3 - box4)                      # net VAT — ABSOLUTE
 	return {
-		"box1": _r2(box1),
-		"box2": _r2(box2),
-		"box3": _r2(box3),
-		"box4": _r2(box4),
-		"box5": _r2(box5),
+		**_vat_boxes(box1, box2, box4),
 		"box6": _r0(box6),
 		"box7": _r0(box7),
+def _vat_boxes(box1, box2, box4):
+	"""Boxes 1-5 as HMRC checks them: Box 3 and Box 5 are worked out from the pence actually
+	sent, not from unrounded values. Part-payments (Notice 731) leave fractions of a penny, and
+	rounding each box on its own then breaks HMRC's VAT_TOTAL_VALUE / VAT_NET_VALUE rules by 1p,
+	which rejects the whole return."""
+	box1, box2, box4 = _r2(box1), _r2(box2), _r2(box4)
+	box3 = _r2(box1 + box2)
+	return {"box1": box1, "box2": box2, "box3": box3, "box4": box4, "box5": _r2(abs(box3 - box4))}
+
+
 		"box8": _r0(eu.get("box8", 0)),
 		"box9": _r0(eu.get("box9", 0)),
 	}
@@ -2343,10 +2347,8 @@ def _apply_adjustments(boxes, from_date, to_date):
 			continue
 		key = "box" + a.vat_box.split()[1]  # "Box 4" -> "box4"; amount is the box delta
 		b[key] = b.get(key, 0.0) + float(a.amount or 0)
-	b["box3"] = b["box1"] + b["box2"]
-	b["box5"] = abs(b["box3"] - b["box4"])
-	out = {k: (_r2(v) if k in _VAT_BOX_KEYS else _r0(v)) for k, v in b.items()}
-	return out, adjs
+	out = {k: _r0(v) for k, v in b.items() if k not in _VAT_BOX_KEYS}
+	return {**_vat_boxes(b["box1"], b["box2"], b["box4"]), **out}, adjs
 
 
 def _origin_state(origin_doctype, origin_name):
@@ -2867,8 +2869,7 @@ def _flat_rate_figures(from_date, to_date):
 	gross = _frs_gross_turnover(from_date, to_date, company)
 	box1 = gross * pct / 100.0
 	boxes = {
-		"box1": _r2(box1), "box2": _r2(0), "box3": _r2(box1), "box4": _r2(0),
-		"box5": _r2(box1), "box6": _r0(gross), "box7": _r0(0), "box8": _r0(0), "box9": _r0(0),
+		**_vat_boxes(box1, 0, 0), "box6": _r0(gross), "box7": _r0(0), "box8": _r0(0), "box9": _r0(0),
 	}
 	boxes, adjustments = _apply_adjustments(boxes, from_date, to_date)
 	warnings, blocking = [], False

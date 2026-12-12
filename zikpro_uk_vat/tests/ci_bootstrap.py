@@ -73,6 +73,12 @@ def _ensure_base_fixtures():
         frappe.get_doc({"doctype": "Warehouse Type", "name": "Transit"}).insert(ignore_permissions=True)
     if not frappe.db.exists("UOM", "Nos"):
         frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
+    # ERPNext v16 creates these in the setup wizard, which a headless site never runs; without
+    # them every invoice in the ledger proofs is refused ("Customer is not a valid Party Type").
+    for party, account_type in (("Customer", "Receivable"), ("Supplier", "Payable")):
+        if not frappe.db.exists("Party Type", party):
+            frappe.get_doc({"doctype": "Party Type", "party_type": party,
+                            "account_type": account_type}).insert(ignore_permissions=True)
     frappe.db.commit()
 
 

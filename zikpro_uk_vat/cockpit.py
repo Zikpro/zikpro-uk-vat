@@ -1267,6 +1267,7 @@ def complete_oauth(code=None, state=None, broker_code=None, nonce=None):
 		d.access_token = None
 		d.refresh_token = None
 		d.authorised_vrn = None
+		d.flags.clear_stored_secrets = True
 		d.save(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
 		return None, err
@@ -1306,6 +1307,7 @@ def _complete_oauth_broker(broker_code, nonce):
 		d.access_token = None
 		d.refresh_token = None
 		d.authorised_vrn = None
+		d.flags.clear_stored_secrets = True
 		d.save(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
 		return None, err

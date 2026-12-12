@@ -5,6 +5,7 @@ OAuth code) so the cockpit can evolve without touching HMRC-facing logic. All
 methods here are read-only or build a redirect URL; none change what HMRC receives.
 """
 
+import math
 import re
 import time
 import urllib.parse
@@ -167,7 +168,6 @@ def _mfa_refusal(c):
 	return {"ok": False, "mfa_required": True, "message": message}
 
 
-VAT_SETTINGS = "VAT Settings"
 def _browser_refusal(c):
 	"""Why a PRODUCTION filing must wait for the browser, or None. The approved header code falls
 	back to a made-up 1920x1080 screen and UTC when the page has not reported the real ones
@@ -190,6 +190,7 @@ def _filing_refusal(c):
 	return _mfa_refusal(c) or _browser_refusal(c)
 
 
+VAT_SETTINGS = "VAT Settings"
 GLOBAL_DEFAULTS = "Global Defaults"
 SALES_INVOICE = "Sales Invoice"
 PURCHASE_INVOICE = "Purchase Invoice"
@@ -509,7 +510,6 @@ def _readiness(c):
 				 "status": ("ok" if public else "warn"),
 				 "detail": ("Checked automatically before each filing." if public
 							else "May be inaccurate on a local host; validated at filing.")})
-	return rows
 	if is_prod:
 		for key, label, refusal in (
 			("login", "Two-factor login", _mfa_refusal(c)),
@@ -517,6 +517,7 @@ def _readiness(c):
 		):
 			rows.append({"key": key, "label": label, "status": "bad" if refusal else "ok",
 						 "detail": refusal["message"] if refusal else ""})
+	return rows
 
 
 @frappe.whitelist()
@@ -1266,8 +1267,8 @@ def complete_oauth(code=None, state=None, broker_code=None, nonce=None):
 		d = frappe.get_doc(VAT_SETTINGS, settings_name)
 		d.access_token = None
 		d.refresh_token = None
-		d.authorised_vrn = None
 		d.flags.clear_stored_secrets = True
+		d.authorised_vrn = None
 		d.save(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
 		return None, err
@@ -1306,8 +1307,8 @@ def _complete_oauth_broker(broker_code, nonce):
 		d = frappe.get_doc(VAT_SETTINGS, settings_name)
 		d.access_token = None
 		d.refresh_token = None
-		d.authorised_vrn = None
 		d.flags.clear_stored_secrets = True
+		d.authorised_vrn = None
 		d.save(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
 		return None, err
@@ -2308,6 +2309,16 @@ def _r0(v):
 	return int(Decimal(str(v or 0)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _vat_boxes(box1, box2, box4):
+	"""Boxes 1-5 as HMRC checks them: Box 3 and Box 5 are worked out from the pence actually
+	sent, not from unrounded values. Part-payments (Notice 731) leave fractions of a penny, and
+	rounding each box on its own then breaks HMRC's VAT_TOTAL_VALUE / VAT_NET_VALUE rules by 1p,
+	which rejects the whole return."""
+	box1, box2, box4 = _r2(box1), _r2(box2), _r2(box4)
+	box3 = _r2(box1 + box2)
+	return {"box1": box1, "box2": box2, "box3": box3, "box4": box4, "box5": _r2(abs(box3 - box4))}
+
+
 def compute_boxes(sales, purchases, eu=None, reverse_charge=None):
 	"""Pure 9-box calculation — the keystone. `sales`/`purchases` are lists of
 	{"net": float, "vat": float} (credit notes already carry NEGATIVE net & vat).
@@ -2334,16 +2345,6 @@ def compute_boxes(sales, purchases, eu=None, reverse_charge=None):
 		**_vat_boxes(box1, box2, box4),
 		"box6": _r0(box6),
 		"box7": _r0(box7),
-def _vat_boxes(box1, box2, box4):
-	"""Boxes 1-5 as HMRC checks them: Box 3 and Box 5 are worked out from the pence actually
-	sent, not from unrounded values. Part-payments (Notice 731) leave fractions of a penny, and
-	rounding each box on its own then breaks HMRC's VAT_TOTAL_VALUE / VAT_NET_VALUE rules by 1p,
-	which rejects the whole return."""
-	box1, box2, box4 = _r2(box1), _r2(box2), _r2(box4)
-	box3 = _r2(box1 + box2)
-	return {"box1": box1, "box2": box2, "box3": box3, "box4": box4, "box5": _r2(abs(box3 - box4))}
-
-
 		"box8": _r0(eu.get("box8", 0)),
 		"box9": _r0(eu.get("box9", 0)),
 	}
@@ -3057,6 +3058,21 @@ def list_adjustments(from_date, to_date):
 	return {"ok": True, "rows": rows}
 
 
+# HMRC's own ceiling for net VAT due (VAT API, VAT_NET_VALUE). It also fits our columns.
+_MAX_VAT_AMOUNT = 99_999_999_999.99
+
+
+def amount_problem(amount):
+	"""Why an adjustment amount cannot be used, or None. Shared by the cockpit and both DocTypes."""
+	if not math.isfinite(amount or 0):
+		return "Amount must be a number."
+	if not amount:
+		return "Adjustment amount cannot be zero."
+	if abs(amount) > _MAX_VAT_AMOUNT:
+		return f"Amount {amount:,.2f} is too large. HMRC accepts up to {_MAX_VAT_AMOUNT:,.2f}."
+	return None
+
+
 def _validate_adjustment(company, adjustment_type, vat_box, amount, reason):
 	"""Return (amount|None, error-dict|None) for a proposed adjustment (CH-lean)."""
 	if not company:
@@ -3069,8 +3085,9 @@ def _validate_adjustment(company, adjustment_type, vat_box, amount, reason):
 		amount = float(amount)
 	except (TypeError, ValueError):
 		return None, {"ok": False, "message": "Amount must be a number."}
-	if not amount:
-		return None, {"ok": False, "message": "Adjustment amount cannot be zero."}
+	problem = amount_problem(amount)
+	if problem:
+		return None, {"ok": False, "message": problem}
 	if not (reason or "").strip():
 		return None, {"ok": False, "message": "A reason is required for the audit trail."}
 	return amount, None

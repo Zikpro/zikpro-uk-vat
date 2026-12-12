@@ -11,6 +11,9 @@ See [[project-uk-mtd-vat-ledger-design]].
 
 import frappe
 from frappe.model.document import Document
+from frappe.utils import flt
+
+from zikpro_uk_vat.cockpit import amount_problem
 
 _DERIVED_BOXES = ("Box 3", "Box 5")
 
@@ -19,8 +22,9 @@ class VATAdjustmentSchedule(Document):
 	def validate(self):
 		if self.vat_box in _DERIVED_BOXES:
 			frappe.throw(frappe._("Box 3 and Box 5 are calculated automatically — schedule Box 1, 2, 4, 6 or 7."))
-		if not self.amount:
-			frappe.throw(frappe._("Amount cannot be zero."))
+		problem = amount_problem(flt(self.amount))
+		if problem:
+			frappe.throw(frappe._(problem))
 
 	def on_cancel(self):
 		# Cancelling the plan reverses the adjustment it generated (which unwinds its
@@ -29,3 +33,4 @@ class VATAdjustmentSchedule(Document):
 			adj = frappe.get_doc("VAT Adjustment", self.generated_adjustment)
 			if adj.docstatus == 1:
 				adj.cancel()
+		self.db_set("status", "Cancelled")

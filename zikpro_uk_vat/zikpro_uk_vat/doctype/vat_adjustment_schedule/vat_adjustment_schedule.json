@@ -102,7 +102,7 @@
    "fieldname": "vat_box",
    "fieldtype": "Select",
    "label": "VAT Box",
-   "options": "Box 1\nBox 2\nBox 4\nBox 6\nBox 7\nBox 8\nBox 9",
+   "options": "\nBox 1\nBox 2\nBox 4\nBox 6\nBox 7\nBox 8\nBox 9",
    "reqd": 1
   },
   {
@@ -189,7 +189,7 @@
  "index_web_pages_for_search": 0,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-08-22 12:00:00.000000",
+ "modified": "2026-12-12 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Zikpro Uk Vat",
  "name": "VAT Adjustment Schedule",

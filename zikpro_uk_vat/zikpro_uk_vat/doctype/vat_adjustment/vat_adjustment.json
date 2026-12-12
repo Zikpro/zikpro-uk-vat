@@ -57,7 +57,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Adjustment Type",
-   "options": "Error Correction (Notice 700/45)\nPartial Exemption\nBad Debt Relief\nCapital Goods Scheme\nFuel Scale Charge\nScheme Change (Notice 731)\nOther",
+   "options": "\nError Correction (Notice 700/45)\nPartial Exemption\nBad Debt Relief\nCapital Goods Scheme\nFuel Scale Charge\nScheme Change (Notice 731)\nOther",
    "reqd": 1
   },
   {
@@ -66,7 +66,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "VAT Box",
-   "options": "Box 1\nBox 2\nBox 4\nBox 6\nBox 7\nBox 8\nBox 9",
+   "options": "\nBox 1\nBox 2\nBox 4\nBox 6\nBox 7\nBox 8\nBox 9",
    "reqd": 1
   },
   {
@@ -131,7 +131,7 @@
  "index_web_pages_for_search": 0,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-07-25 14:00:00.000000",
+ "modified": "2026-12-12 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Zikpro Uk Vat",
  "name": "VAT Adjustment",

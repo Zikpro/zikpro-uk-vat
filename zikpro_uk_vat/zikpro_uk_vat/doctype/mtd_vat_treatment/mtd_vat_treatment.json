@@ -27,7 +27,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "VAT Treatment",
-   "options": "Standard rated\nReduced rated\nZero rated\nExempt\nOutside scope\nReverse charge (sale)\nReverse charge (purchase)",
+   "options": "\nStandard rated\nReduced rated\nZero rated\nExempt\nOutside scope\nReverse charge (sale)\nReverse charge (purchase)",
    "reqd": 1
   },
   {
@@ -50,7 +50,7 @@
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-07-19 17:00:00.000000",
+ "modified": "2026-12-12 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Zikpro Uk Vat",
  "name": "MTD VAT Treatment",

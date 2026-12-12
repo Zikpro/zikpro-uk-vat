@@ -11,6 +11,9 @@ See [[project-uk-mtd-vat-ledger-design]].
 
 import frappe
 from frappe.model.document import Document
+from frappe.utils import flt
+
+from zikpro_uk_vat.cockpit import amount_problem
 
 # Boxes 3 and 5 are DERIVED (box3 = box1+box2, box5 = |box3-box4|) — never adjusted
 # directly. The Select options already exclude them; this is the server-side guard.
@@ -21,8 +24,9 @@ class VATAdjustment(Document):
 	def validate(self):
 		if self.vat_box in _DERIVED_BOXES:
 			frappe.throw(frappe._("Box 3 and Box 5 are calculated automatically — adjust Box 1, 2, 4, 6 or 7 instead."))
-		if not self.amount:
-			frappe.throw(frappe._("Adjustment amount cannot be zero."))
+		problem = amount_problem(flt(self.amount))
+		if problem:
+			frappe.throw(frappe._(problem))
 
 	def on_submit(self):
 		from zikpro_uk_vat import vat_ledger

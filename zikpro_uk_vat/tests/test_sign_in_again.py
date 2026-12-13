@@ -6,6 +6,7 @@ alone, so it still said "Connected" and offered no way to connect.
 * prove_expired_sign_in_is_shown      refused and not renewed -> shown as expired; the next good call clears it
 * prove_a_broker_refusal_is_not_an_outage   "does not know this site" is not "try again in a moment"
 * prove_connect_tab_always_offers_a_way_back   the buttons do not disappear while a token is stored
+* prove_a_failed_connect_says_why     the reason HMRC gave reaches the Connect tab
 """
 
 import re
@@ -122,3 +123,35 @@ def prove_connect_tab_always_offers_a_way_back():
 		res[f"{label}_button_has_no_condition"] = bool(found) and "v-if" not in found[0]
 	res["nothing_is_hidden_because_a_token_is_stored"] = not re.search(r'v-if="[^"]*!conn\.connected', source)
 	return _done("CONNECT TAB PROOF", res)
+
+
+def prove_a_failed_connect_says_why():
+	"""HMRC refused the sign-in for this VAT number; the tab only said "please try again"."""
+	from zikpro_uk_vat.www import oauth_callback
+
+	refused = "HMRC did not authorise this sign-in for VAT number 999999999."
+	res = {}
+	saved = (cockpit.complete_oauth, dict(frappe.local.form_dict))
+	frappe.local.form_dict.update({"broker_code": "x", "nonce": "y"})
+	frappe.local.form_dict.pop("error", None)
+	try:
+		for label, answer, status in (
+			("refused", (None, refused), "connect=error"),
+			("accepted", (cockpit._connection()["settings"], None), "connect=success"),
+		):
+			cockpit.complete_oauth = lambda *a, out=answer, **k: out
+			try:
+				oauth_callback.get_context(frappe._dict())
+			except frappe.Redirect:
+				pass
+			res[f"{label}_returns_to_the_tab"] = status in (frappe.local.flags.redirect_location or "")
+			res[f"{label}_reason"] = cockpit.get_connection_status()["connect_error"] == answer[1]
+	finally:
+		cockpit.complete_oauth = saved[0]
+		frappe.local.form_dict.clear()
+		frappe.local.form_dict.update(saved[1])
+		frappe.local.flags.redirect_location = None
+		frappe.cache().delete_value(cockpit.connect_error_key())
+	source = (Path(cockpit.__file__).parent / "public/js/vat_cockpit.bundle.js").read_text()
+	res["the_tab_shows_it"] = "conn.connect_error ||" in source
+	return _done("FAILED CONNECT PROOF", res)

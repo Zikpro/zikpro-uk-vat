@@ -1029,6 +1029,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 				<div class="vc-nav">
 					<button v-for="t in tabs" :key="t.key"
 						:class="['vc-tab', { active: active === t.key }]"
+						:aria-current="active === t.key ? 'page' : null"
 						@click="active = t.key">{{ t.label }}</button>
 				</div>
 
@@ -1037,7 +1038,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 					<p class="text-muted">Authorise this app with HMRC ({{ (conn.environment || 'Sandbox').toLowerCase() }})</p>
 					<div v-if="connResult === 'success'" class="vc-note ok-note">✓ Connected to HMRC successfully.</div>
 					<div v-else-if="connResult === 'denied'" class="vc-note warn">Authorisation was declined at HMRC. You can try connecting again.</div>
-					<div v-else-if="connResult === 'error'" class="vc-note warn">The connection could not be completed. Please try again.</div>
+					<div v-else-if="connResult === 'error'" class="vc-note warn">{{ conn.connect_error || 'The connection could not be completed. Please try again.' }}</div>
 					<div v-if="connLoading" class="text-muted">Loading…</div>
 					<div v-else>
 						<div class="vc-card">
@@ -1240,7 +1241,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 											<span :class="['vc-status', o.filed ? 'ok' : 'warn-pill']">{{ o.filed ? 'Filed' : 'Not filed' }}</span>
 										</td>
 										<td>
-											<span v-if="o.paid === true" class="vc-status ok">Paid</span>
+											<span v-if="o.paid === true" class="vc-status ok">{{ o.outstanding < 0 ? 'HMRC owes you' : 'Paid' }}</span>
 											<span v-else-if="o.paid === false" class="vc-status warn-pill">Unpaid</span>
 											<span v-else class="text-muted">—</span>
 										</td>
@@ -1252,18 +1253,23 @@ window.mount_vat_cockpit = function (el, start = {}) {
 								VAT is paid to HMRC directly (bank/card/Direct Debit) — not from here. This shows what HMRC has recorded.
 							</div>
 
-							<div class="vc-grid"><div><div class="vc-section-head">What you owe <span class="text-muted">(liabilities)</span></div>
+							<div class="vc-grid vc-grid-money"><div><div class="vc-section-head">VAT charges <span class="text-muted">and what is still owed (liabilities)</span></div>
 							<div v-if="liabLoading" class="text-muted">Loading liabilities…</div>
 							<div v-else-if="liabMsg" class="vc-note warn">{{ liabMsg }}</div>
-							<div v-else-if="!liabilities.length" class="vc-note">No outstanding VAT liabilities.</div>
+							<div v-else-if="!liabilities.length" class="vc-note">HMRC has no VAT charges recorded in the last 12 months.</div>
 							<table v-else class="vc-table">
-								<thead><tr><th>Period</th><th>Type</th><th>Outstanding</th><th>Due</th></tr></thead>
+								<thead><tr><th>Period</th><th>Type</th><th class="num">Charged</th><th class="num">Still owed</th><th>Due</th></tr></thead>
 								<tbody>
 									<tr v-for="(l, i) in liabilities" :key="i">
 										<td>{{ fmtDate(l.taxPeriod && l.taxPeriod.from) }} – {{ fmtDate(l.taxPeriod && l.taxPeriod.to) }}</td>
 										<td>{{ l.type || '—' }}</td>
-										<td>{{ fmtMoney(l.outstandingAmount !== undefined ? l.outstandingAmount : l.originalAmount) }}</td>
-										<td>{{ fmtDate(l.due) }}</td>
+										<td class="num">{{ fmtMoney(l.originalAmount) }}</td>
+										<td class="num">
+											<span v-if="l.outstandingAmount === undefined || l.outstandingAmount === null" class="text-muted">Not given by HMRC</span>
+											<span v-else-if="l.outstandingAmount === 0" class="vc-status ok">Paid</span>
+											<template v-else>{{ fmtMoney(l.outstandingAmount) }}<span v-if="l.outstandingAmount < 0" class="text-muted"> HMRC owes you</span></template>
+										</td>
+										<td style="white-space:nowrap">{{ fmtDate(l.due) }}</td>
 									</tr>
 								</tbody>
 							</table>
@@ -1271,13 +1277,13 @@ window.mount_vat_cockpit = function (el, start = {}) {
 							</div><div><div class="vc-section-head">Payments received <span class="text-muted">by HMRC</span></div>
 							<div v-if="payLoading" class="text-muted">Loading payments…</div>
 							<div v-else-if="payMsg" class="vc-note warn">{{ payMsg }}</div>
-							<div v-else-if="!payments.length" class="vc-note">No VAT payments recorded.</div>
+							<div v-else-if="!payments.length" class="vc-note">HMRC has no VAT payments recorded in the last 12 months.</div>
 							<table v-else class="vc-table">
-								<thead><tr><th>Received</th><th>Amount</th></tr></thead>
+								<thead><tr><th>Received</th><th class="num">Amount</th></tr></thead>
 								<tbody>
 									<tr v-for="(pmt, i) in payments" :key="i">
 										<td>{{ fmtDate(pmt.received) }}</td>
-										<td>{{ fmtMoney(pmt.amount) }}</td>
+										<td class="num">{{ fmtMoney(pmt.amount) }}</td>
 									</tr>
 								</tbody>
 							</table></div></div>
@@ -1341,10 +1347,10 @@ window.mount_vat_cockpit = function (el, start = {}) {
 									<button class="vc-btn" :disabled="schedBusy" @click="computeSchedAmount">Compute amount</button>
 								</div>
 								<div v-if="calcNote" class="vc-hint" style="margin-bottom:8px">Computed: {{ calcNote }} → Box 4</div>
-							<div class="vc-field"><label>Reason (required)</label>
-								<input type="text" v-model="schedForm.reason" placeholder="Why — kept for the audit trail" /></div>
-							<div class="vc-field"><label>Notice reference (optional)</label>
-								<input type="text" v-model="schedForm.notice_ref" placeholder="e.g. Notice 700/18" /></div>
+							<div class="vc-field"><label for="vc-schedForm-reason">Reason (required)</label>
+								<input id="vc-schedForm-reason" type="text" v-model="schedForm.reason" placeholder="Why — kept for the audit trail" /></div>
+							<div class="vc-field"><label for="vc-schedForm-notice-ref">Notice reference (optional)</label>
+								<input id="vc-schedForm-notice-ref" type="text" v-model="schedForm.notice_ref" placeholder="e.g. Notice 700/18" /></div>
 							<div v-if="schedFormMsg" class="vc-note warn">{{ schedFormMsg }}</div>
 							<div class="vc-actions">
 								<button class="vc-btn primary" :disabled="schedBusy" @click="addSchedule">{{ schedBusy ? 'Saving…' : 'Create schedule' }}</button>
@@ -1354,7 +1360,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 						</div>
 						<div v-if="schedMsg" class="vc-note ok-note">{{ schedMsg }}</div>
 						<table v-if="schedules.length" class="vc-table vc-table-wide">
-							<thead><tr><th>Type</th><th>Reference</th><th>Trigger</th><th>Box</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
+							<thead><tr><th>Type</th><th>Reference</th><th>Trigger</th><th>Box</th><th class="num">Amount</th><th>Status</th><th><span class="vc-sr">Actions</span></th></tr></thead>
 							<tbody>
 								<tr v-for="s in schedules" :key="s.name">
 									<td>{{ s.schedule_type }}</td>
@@ -1386,7 +1392,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 						</div>
 						<div v-if="approvedReceipt && approvedWarning" class="vc-note warn">{{ approvedWarning }}</div>
 						<table v-if="pendingApprovals.length" class="vc-table vc-table-wide">
-							<thead><tr><th>Period</th><th>Prepared by</th><th class="num">Box 5 (net VAT)</th><th></th></tr></thead>
+							<thead><tr><th>Period</th><th>Prepared by</th><th class="num">Box 5 (net VAT)</th><th><span class="vc-sr">Actions</span></th></tr></thead>
 							<tbody>
 								<tr v-for="row in pendingApprovals" :key="row.name">
 									<td>{{ fmtDate(row.period_start_date) }} – {{ fmtDate(row.period_end_date) }}</td>
@@ -1481,7 +1487,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 										</ul>
 									</div>
 								<table class="vc-table vc-table-wide">
-									<thead><tr><th>Box</th><th>Description</th><th class="num">Amount</th><th></th></tr></thead>
+									<thead><tr><th>Box</th><th>Description</th><th class="num">Amount</th><th><span class="vc-sr">Show invoices</span></th></tr></thead>
 									<tbody>
 										<template v-for="d in boxDefs" :key="d.k">
 											<tr :class="{ clickable: d.drill }" @click="toggleDrill(d)">
@@ -1490,7 +1496,8 @@ window.mount_vat_cockpit = function (el, start = {}) {
 													<span v-if="d.ni" class="vc-status off" style="margin-left:6px">NI only</span>
 												</td>
 												<td class="num">{{ fmtMoney(boxValue(d.k)) }}</td>
-												<td class="drill-cell">{{ d.drill ? (drillBox === d.k ? '▾' : '▸') : '' }}</td>
+												<td class="drill-cell"><button v-if="d.drill" class="vc-plain" :aria-expanded="drillBox === d.k ? 'true' : 'false'"
+													:aria-label="'Invoices in Box ' + d.n" @click.stop="toggleDrill(d)">{{ drillBox === d.k ? '▾' : '▸' }}</button></td>
 											</tr>
 											<tr v-if="drillBox === d.k" :key="d.k + '-drill'">
 												<td colspan="4" class="drill-panel">
@@ -1517,7 +1524,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 								<div v-if="!submitResult" class="vc-section" style="margin-top:20px">
 									<div class="vc-section-head">Adjustments <span class="text-muted">— corrections that fold into the boxes above</span></div>
 									<table v-if="(figures.adjustments || []).length" class="vc-table" style="margin-bottom:10px">
-										<thead><tr><th>Date</th><th>Type</th><th>Box</th><th class="num">Amount</th><th>Reason</th><th></th></tr></thead>
+										<thead><tr><th>Date</th><th>Type</th><th>Box</th><th class="num">Amount</th><th>Reason</th><th><span class="vc-sr">Actions</span></th></tr></thead>
 										<tbody>
 											<tr v-for="a in figures.adjustments" :key="a.name">
 												<td>{{ fmtDate(a.posting_date) }}</td>
@@ -1533,7 +1540,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 									<template v-if="(figures.adjustments_waiting || []).length">
 										<div class="vc-note warn">Waiting for approval — not in the boxes above until an Approver confirms them.</div>
 										<table class="vc-table" style="margin-bottom:10px">
-											<thead><tr><th>Date</th><th>Type</th><th>Box</th><th class="num">Amount</th><th>Reason</th><th>Entered by</th><th></th></tr></thead>
+											<thead><tr><th>Date</th><th>Type</th><th>Box</th><th class="num">Amount</th><th>Reason</th><th>Entered by</th><th><span class="vc-sr">Actions</span></th></tr></thead>
 											<tbody>
 												<tr v-for="a in figures.adjustments_waiting" :key="a.name">
 													<td>{{ fmtDate(a.posting_date) }}</td>
@@ -1564,10 +1571,10 @@ window.mount_vat_cockpit = function (el, start = {}) {
 												<input type="number" step="0.01" v-model="adjForm.amount" placeholder="e.g. -50.00" />
 											</label>
 										</div>
-										<div class="vc-field"><label>Reason (required)</label>
-											<input type="text" v-model="adjForm.reason" placeholder="Why this adjustment — kept for the audit trail" /></div>
-										<div class="vc-field"><label>Notice reference (optional)</label>
-											<input type="text" v-model="adjForm.notice_ref" placeholder="e.g. VAT Notice 706" /></div>
+										<div class="vc-field"><label for="vc-adjForm-reason">Reason (required)</label>
+											<input id="vc-adjForm-reason" type="text" v-model="adjForm.reason" placeholder="Why this adjustment — kept for the audit trail" /></div>
+										<div class="vc-field"><label for="vc-adjForm-notice-ref">Notice reference (optional)</label>
+											<input id="vc-adjForm-notice-ref" type="text" v-model="adjForm.notice_ref" placeholder="e.g. VAT Notice 706" /></div>
 										<div v-if="adjMsg" class="vc-note warn">{{ adjMsg }}</div>
 										<div class="vc-actions">
 											<button class="vc-btn primary" :disabled="adjBusy" @click="addAdjustment">{{ adjBusy ? 'Saving…' : 'Save adjustment' }}</button>
@@ -1636,7 +1643,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 					<div v-else-if="!histObls.length" class="vc-note">No VAT periods found.</div>
 					<table v-else class="vc-table vc-table-wide">
 						<thead>
-							<tr><th>Period</th><th>Due</th><th>HMRC status</th><th>Filed here</th><th></th></tr>
+							<tr><th>Period</th><th>Due</th><th>HMRC status</th><th>Filed here</th><th><span class="vc-sr">Actions</span></th></tr>
 						</thead>
 						<tbody>
 							<template v-for="o in histObls" :key="o.periodKey">
@@ -1695,8 +1702,8 @@ window.mount_vat_cockpit = function (el, start = {}) {
 					<template v-if="proInstalled">
 					<div class="vc-card">
 						<div class="vc-form-head">Partial Exemption — annual adjustment</div>
-						<div class="vc-field"><label>VAT year from</label><input type="date" v-model="yearEndForm.pe_from" /></div>
-						<div class="vc-field"><label>VAT year to</label><input type="date" v-model="yearEndForm.pe_to" /></div>
+						<div class="vc-field"><label for="vc-yearEndForm-pe-from">VAT year from</label><input id="vc-yearEndForm-pe-from" type="date" v-model="yearEndForm.pe_from" /></div>
+						<div class="vc-field"><label for="vc-yearEndForm-pe-to">VAT year to</label><input id="vc-yearEndForm-pe-to" type="date" v-model="yearEndForm.pe_to" /></div>
 						<button class="vc-btn primary" :disabled="adjBusy || !yearEndForm.pe_from || !yearEndForm.pe_to" @click="calcPeAnnual">{{ adjBusy ? 'Calculating…' : 'Calculate PE adjustment' }}</button>
 						<div v-if="peResult" style="margin-top:12px">
 							<div class="vc-row"><span class="vc-k">Recovery %</span><span>{{ peResult.recovery_pct }}%</span></div>
@@ -1710,10 +1717,10 @@ window.mount_vat_cockpit = function (el, start = {}) {
 					</div>
 					<div class="vc-card">
 						<div class="vc-form-head">Capital Goods Scheme — interval adjustment</div>
-						<div class="vc-field"><label>Total input VAT on the asset</label><input type="number" v-model.number="yearEndForm.cgs_total" /></div>
-						<div class="vc-field"><label>Intervals</label><select v-model.number="yearEndForm.cgs_intervals"><option :value="5">5 (computers, ships, aircraft)</option><option :value="10">10 (land &amp; buildings)</option></select></div>
-						<div class="vc-field"><label>Baseline taxable-use %</label><input type="number" v-model.number="yearEndForm.cgs_baseline" /></div>
-						<div class="vc-field"><label>This interval's taxable-use %</label><input type="number" v-model.number="yearEndForm.cgs_interval_use" /></div>
+						<div class="vc-field"><label for="vc-yearEndForm-cgs-total">Total input VAT on the asset</label><input id="vc-yearEndForm-cgs-total" type="number" v-model.number="yearEndForm.cgs_total" /></div>
+						<div class="vc-field"><label for="vc-yearEndForm-cgs-intervals">Intervals</label><select id="vc-yearEndForm-cgs-intervals" v-model.number="yearEndForm.cgs_intervals"><option :value="5">5 (computers, ships, aircraft)</option><option :value="10">10 (land &amp; buildings)</option></select></div>
+						<div class="vc-field"><label for="vc-yearEndForm-cgs-baseline">Baseline taxable-use %</label><input id="vc-yearEndForm-cgs-baseline" type="number" v-model.number="yearEndForm.cgs_baseline" /></div>
+						<div class="vc-field"><label for="vc-yearEndForm-cgs-interval-use">This interval's taxable-use %</label><input id="vc-yearEndForm-cgs-interval-use" type="number" v-model.number="yearEndForm.cgs_interval_use" /></div>
 						<button class="vc-btn primary" :disabled="cgsBusy" @click="previewCgs">{{ cgsBusy ? 'Calculating…' : 'Preview interval adjustment' }}</button>
 						<div v-if="cgsResult" style="margin-top:12px">
 							<div class="vc-row"><span class="vc-k">Interval adjustment</span><span>{{ fmtMoney(cgsResult.amount) }}</span></div>
@@ -1738,13 +1745,13 @@ window.mount_vat_cockpit = function (el, start = {}) {
 							<div class="vc-ro">{{ setInfo.vrn || 'Not set' }}</div>
 						</div>
 						<div class="vc-field">
-							<label>Billing contact</label>
-							<input type="text" v-model="setForm.billing_contact" />
+							<label for="vc-setForm-billing-contact">Billing contact</label>
+							<input id="vc-setForm-billing-contact" type="text" v-model="setForm.billing_contact" />
 						</div>
 
 						<div class="vc-field">
-							<label>VAT accounting scheme</label>
-							<select v-model="setForm.vat_accounting_scheme" :disabled="setInfo.scheme_locked">
+							<label for="vc-setForm-vat-accounting-scheme">VAT accounting scheme</label>
+							<select id="vc-setForm-vat-accounting-scheme" v-model="setForm.vat_accounting_scheme" :disabled="setInfo.scheme_locked">
 								<option v-for="s in (setInfo.schemes || [])" :key="s" :value="s">
 									{{ s }}
 								</option>
@@ -1766,8 +1773,8 @@ window.mount_vat_cockpit = function (el, start = {}) {
 						</div>
 
 						<div class="vc-field" v-if="setForm.vat_accounting_scheme === 'Flat Rate Scheme'">
-							<label>Flat rate percentage</label>
-							<input type="number" step="0.1" min="0" max="20"
+							<label for="vc-setForm-flat-rate-percentage">Flat rate percentage</label>
+							<input id="vc-setForm-flat-rate-percentage" type="number" step="0.1" min="0" max="20"
 								v-model.number="setForm.flat_rate_percentage" :disabled="setInfo.scheme_locked" />
 							<div class="vc-hint">
 								Your HMRC flat rate for your sector (Notice 733). Include the 1% first-year discount
@@ -1810,7 +1817,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 									<tr v-for="t in (setInfo.account_types || [])" :key="t">
 										<td>{{ t }}</td>
 										<td>
-											<select v-model="acctForm[t]" style="width:100%">
+											<select v-model="acctForm[t]" :aria-label="'Account for ' + t" style="width:100%">
 												<option value="">— not mapped —</option>
 												<option v-for="acc in (setInfo.account_options || [])" :key="acc" :value="acc">{{ acc }}</option>
 											</select>
@@ -1825,7 +1832,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 							</div>
 						</div>
 						<div v-if="(treatForm || []).length" class="vc-field">
-							<label class="vc-adv-toggle" @click="showAdvanced = !showAdvanced" style="cursor:pointer; user-select:none">{{ showAdvanced ? '▾' : '▸' }} Advanced — Item Tax Template treatments</label>
+							<button class="vc-plain vc-adv-toggle" :aria-expanded="showAdvanced ? 'true' : 'false'" @click="showAdvanced = !showAdvanced">{{ showAdvanced ? '▾' : '▸' }} Advanced — Item Tax Template treatments</button>
 							<template v-if="showAdvanced">
 								<div class="vc-hint" style="margin:6px 0 8px">How each Item Tax Template is treated. Zero-rated and exempt stay in Boxes 6/7; outside-scope (e.g. wages, disbursements) is excluded — untick "In Box 6/7". Defaults are set for you; only change these for custom templates.</div>
 								<table class="vc-table vc-treat-table">
@@ -1834,13 +1841,13 @@ window.mount_vat_cockpit = function (el, start = {}) {
 										<tr v-for="row in treatForm" :key="row.item_tax_template">
 											<td>{{ row.item_tax_template }}</td>
 											<td>
-												<select v-model="row.vat_treatment" style="width:100%">
+												<select v-model="row.vat_treatment" :aria-label="'Treatment of ' + row.item_tax_template" style="width:100%">
 													<option value="">— not classified —</option>
 													<option v-for="opt in (setInfo.treatment_options || [])" :key="opt" :value="opt">{{ opt }}</option>
 												</select>
 												<div v-if="treatmentMismatch(row)" class="vc-hint" style="color:#a01c1c; margin-top:4px">⚠ Name suggests “{{ treatmentMismatch(row) }}”</div>
 											</td>
-											<td class="tc-center"><input type="checkbox" v-model="row.in_box_6_7" /></td>
+											<td class="tc-center"><input type="checkbox" v-model="row.in_box_6_7" :aria-label="row.item_tax_template + ' counts in Box 6 or 7'" /></td>
 										</tr>
 									</tbody>
 								</table>
@@ -1851,21 +1858,21 @@ window.mount_vat_cockpit = function (el, start = {}) {
 						<div class="vc-form-head">HMRC connection</div>
 							<div v-if="setInfo.use_broker" class="vc-hint" style="margin-bottom:8px">This site connects to HMRC securely through ZikPro's broker — no HMRC credentials are stored here.</div>
 							<div v-if="setInfo.broker_only" class="vc-field">
-								<label>Broker signup token <span class="text-muted" v-if="setInfo.signup_token_set">(saved — leave blank to keep)</span></label>
-								<input type="password" v-model="setForm.broker_signup_token" placeholder="paste the token ZikPro sent you" autocomplete="new-password" />
+								<label for="vc-setForm-broker-signup-token">Broker signup token <span class="text-muted" v-if="setInfo.signup_token_set">(saved — leave blank to keep)</span></label>
+								<input id="vc-setForm-broker-signup-token" type="password" v-model="setForm.broker_signup_token" placeholder="paste the token ZikPro sent you" autocomplete="new-password" />
 								<div class="vc-hint">Paste your ZikPro signup token, click <b>Save settings</b>, then go to <b>Connect</b>. Required to link this site to HMRC through the broker. Don't have one? Request a free token from <a href="mailto:info@zikpro.com?subject=UK%20MTD%20VAT%20broker%20signup%20token">info@zikpro.com</a>.</div>
 							</div>
 						<div class="vc-field" v-if="!setInfo.broker_only">
-							<label>Client ID</label>
-							<input type="text" v-model="setForm.client_id" />
+							<label for="vc-setForm-client-id">Client ID</label>
+							<input id="vc-setForm-client-id" type="text" v-model="setForm.client_id" />
 						</div>
 						<div class="vc-field" v-if="!setInfo.broker_only">
-							<label>Client secret <span class="text-muted" v-if="setInfo.secret_set">(set — leave blank to keep)</span></label>
-							<input type="password" v-model="setForm.client_secret" placeholder="••••••••" autocomplete="new-password" />
+							<label for="vc-setForm-client-secret">Client secret <span class="text-muted" v-if="setInfo.secret_set">(set — leave blank to keep)</span></label>
+							<input id="vc-setForm-client-secret" type="password" v-model="setForm.client_secret" placeholder="••••••••" autocomplete="new-password" />
 						</div>
 						<div class="vc-field" v-if="!setInfo.broker_only">
-							<label>Redirect URL</label>
-							<input type="text" v-model="setForm.redirect_url" />
+							<label for="vc-setForm-redirect-url">Redirect URL</label>
+							<input id="vc-setForm-redirect-url" type="text" v-model="setForm.redirect_url" />
 						</div>
 						<div class="vc-field">
 							<label>HMRC connection</label>

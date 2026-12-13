@@ -69,6 +69,41 @@ def run():
 		r = ck._ensure_broker_registration(sn, company="C", vrn="123")
 		check("token + already_registered -> False", r is False)
 
+		# 3b. the same reply, but another company on this site holds that broker record: share it.
+		holder = ck._connection()["settings"]
+		before = frappe.db.get_value("VAT Settings", holder, ["use_broker", "broker_tenant_id", "broker_url"], as_dict=True)
+		secret_before = ck._safe_password(frappe.get_doc("VAT Settings", holder), "broker_shared_secret")
+
+		def _hold(**vals):
+			d = frappe.get_doc("VAT Settings", holder)
+			d.update(vals)
+			d.flags.clear_stored_secrets = True
+			d.flags.ignore_mandatory = True
+			d.save(ignore_permissions=True)
+
+		def _secret(name):
+			return ck._safe_password(frappe.get_doc("VAT Settings", name), "broker_shared_secret")
+
+		try:
+			_hold(use_broker=1, broker_tenant_id="t1", broker_url="https://broker.test", broker_shared_secret="first-secret")
+			for label, url, shared in (("same broker", "https://broker.test", True), ("another broker", "https://other.test", False)):
+				sn = _mk_settings(broker_signup_token="tok-123", broker_url=url)
+				r = ck._ensure_broker_registration(sn, company="C")
+				tid = frappe.db.get_value("VAT Settings", sn, "broker_tenant_id")
+				check(f"second company, {label} -> {'shares the record' if shared else 'left alone'}",
+					  (r, tid, _secret(sn)) == ((True, "t1", "first-secret") if shared else (False, None, None)))
+			sn = _mk_settings(broker_url="https://broker.test")
+			check("second company without a token -> still refused (A1 gate)", ck._ensure_broker_registration(sn) is False)
+
+			# A new sandbox account replaces the site's secret at the broker, so both companies need it.
+			sn = _mk_settings(use_broker=1, broker_tenant_id="t1", broker_url="https://broker.test", broker_shared_secret="first-secret")
+			ck._share_new_site_secret(holder, "t1", "second-secret")
+			check("a new site secret reaches the other company", _secret(sn) == "second-secret")
+			check("and only companies using that record", _secret(holder) == "first-secret")
+		finally:
+			_hold(use_broker=before.use_broker, broker_tenant_id=before.broker_tenant_id, broker_url=before.broker_url,
+				  broker_shared_secret=secret_before)
+
 		# 4. with a signup token, broker returns a fresh tenant -> flips to broker mode
 		called["n"] = 0
 		def _fresh(*a, **k):

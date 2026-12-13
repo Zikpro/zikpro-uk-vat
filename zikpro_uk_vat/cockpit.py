@@ -997,6 +997,30 @@ def save_settings(
 # --- Phase 2: OAuth via the central hmrc_broker (multi-tenant). When use_broker is set,
 # connect + refresh route through the broker (which holds the single HMRC secret and the
 # one registered redirect URI); tokens still live here. Direct mode is untouched. ---
+def _registration_held_by_another_company(settings_name, broker_url, reply):
+	"""The broker's `already_registered` reply, completed with the secret another company on this
+	site holds for that same record. None when no other company here holds it."""
+	for other in frappe.get_all(
+		VAT_SETTINGS,
+		filters={"broker_tenant_id": reply["tenant_id"], "use_broker": 1, "name": ["!=", settings_name]},
+		fields=["name", "broker_url"],
+	):
+		secret = _safe_password(frappe.get_doc(VAT_SETTINGS, other.name), "broker_shared_secret")
+		if secret and (other.broker_url or "").rstrip("/") == broker_url:
+			return {**reply, "shared_secret": secret, "broker_url": other.broker_url}
+	return None
+
+
+def _share_new_site_secret(settings_name, tenant_id, secret):
+	"""A new secret for this site's broker record replaces the old one for every company using it."""
+	for name in frappe.get_all(
+		VAT_SETTINGS, filters={"broker_tenant_id": tenant_id, "name": ["!=", settings_name]}, pluck="name"
+	):
+		other = frappe.get_doc(VAT_SETTINGS, name)
+		other.broker_shared_secret = secret
+		other.save(ignore_permissions=True)
+
+
 def _ensure_broker_registration(settings_name, company=None, vrn=None):
 	"""Marketplace onboarding (A1-gated). If this site is not yet a broker tenant, self-register
 	with the product broker and flip to broker mode — BUT ONLY when a Broker Signup Token is
@@ -1026,9 +1050,13 @@ def _ensure_broker_registration(settings_name, company=None, vrn=None):
 	if not r.get("ok") or not r.get("tenant_id"):
 		return False
 	if r.get("already_registered"):
-		# The broker knows this site but we have no secret locally and can't recover it openly;
-		# fall back to the invite path (support). Do not claim broker mode.
-		return False
+		# The broker keeps one record per site. When another company here already holds it, this
+		# company uses the same one and signs in to HMRC separately, with its own VAT number.
+		r = _registration_held_by_another_company(settings_name, reg_url, r)
+		if not r:
+			# No company here holds the secret and it can't be recovered openly; fall back to the
+			# invite path (support). Do not claim broker mode.
+			return False
 	doc = frappe.get_doc(VAT_SETTINGS, settings_name)
 	doc.use_broker = 1
 	doc.broker_url = (r.get("broker_url") or reg_url).rstrip("/")
@@ -1132,6 +1160,7 @@ def get_sandbox_access():
 		doc.broker_tenant_id = r["tenant_id"]
 		doc.broker_shared_secret = r["shared_secret"]
 		doc.use_broker = 1
+		_share_new_site_secret(doc.name, r["tenant_id"], r["shared_secret"])
 	doc.save(ignore_permissions=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
 	return {

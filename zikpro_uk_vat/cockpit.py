@@ -212,7 +212,7 @@ _OAUTH_STATE_PREFIX = "vat_oauth_state:"
 _LOG_DASHBOARD = "UK VAT Dashboard"
 # The product's central OAuth broker. A marketplace install with no HMRC client
 # credentials of its own self-registers here on first Connect and files through it.
-DEFAULT_BROKER_URL = "https://auth.ziktax.com"  # main: PRODUCTION broker (develop = sandbox zikops.frappe.cloud)
+DEFAULT_BROKER_URL = "https://auth.ziktax.com"  # main: PRODUCTION broker (develop = sandbox oauth.ziktax.com)
 
 
 def _default_broker_url():
@@ -233,7 +233,8 @@ def _default_broker_url():
 # The SANDBOX broker — the SAME on both branches (env is the token, not the branch). "Get sandbox
 # access" always provisions against sandbox, whatever the deployment, so a production site can still
 # offer a test account (on a separate test site) without touching its live connection.
-SANDBOX_BROKER_URL = "https://zikops.frappe.cloud"
+# Always our own domain, never the hosting address behind it, so the broker can move server.
+SANDBOX_BROKER_URL = "https://oauth.ziktax.com"
 
 
 def _sandbox_broker_url():

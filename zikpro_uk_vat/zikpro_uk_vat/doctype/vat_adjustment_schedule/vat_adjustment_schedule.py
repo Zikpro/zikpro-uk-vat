@@ -34,5 +34,7 @@ class VATAdjustmentSchedule(Document):
 		names = [a.name for a in later_adjustments(self)] if self.reference_name else []
 		for name in [*names, self.generated_adjustment]:
 			if name and frappe.db.get_value("VAT Adjustment", name, "docstatus") == 1:
-				frappe.get_doc("VAT Adjustment", name).cancel()
+				adjustment = frappe.get_doc("VAT Adjustment", name)
+				adjustment.flags.ignore_permissions = self.flags.ignore_permissions
+				adjustment.cancel()
 		self.db_set("status", "Cancelled")

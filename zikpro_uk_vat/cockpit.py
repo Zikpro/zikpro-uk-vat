@@ -2989,10 +2989,21 @@ def get_return_figures(from_date, to_date):
 	_require()
 	scheme = _scheme()
 	if scheme == CASH:
-		return _cash_basis_figures(from_date, to_date)
-	if scheme == FLAT_RATE:
-		return _flat_rate_figures(from_date, to_date)
-	return _accrual_figures(from_date, to_date)
+		fig = _cash_basis_figures(from_date, to_date)
+	elif scheme == FLAT_RATE:
+		fig = _flat_rate_figures(from_date, to_date)
+	else:
+		fig = _accrual_figures(from_date, to_date)
+	waiting = _adjustments_in_period(from_date, to_date, docstatus=0)
+	if waiting:
+		fig["adjustments_waiting"] = waiting
+		fig["warnings"] = [
+			*(fig.get("warnings") or []),
+			f"Adjustments waiting for approval in this period: {len(waiting)}. They are NOT in these "
+			"figures until an Approver confirms them, in the list below the boxes.",
+		]
+	fig["can_post_adjustments"] = _can_post(VAT_ADJUSTMENT)
+	return fig
 
 
 def _gl_vat_movement(accounts, from_date, to_date, company):
@@ -3102,20 +3113,92 @@ def adjustment_options():
 	return {"ok": True, "boxes": list(_ADJUSTMENT_BOXES), "types": list(_ADJUSTMENT_TYPES)}
 
 
+def _adjustments_in_period(from_date, to_date, docstatus):
+	if not frappe.db.exists("DocType", VAT_ADJUSTMENT):
+		return []
+	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	filters = {"docstatus": docstatus, "posting_date": ["between", [from_date, to_date]]}
+	if company:
+		filters["company"] = company
+	return frappe.get_all(
+		VAT_ADJUSTMENT, filters=filters,
+		fields=["name", "posting_date", "adjustment_type", "vat_box", "amount", "reason", "notice_ref", "owner"],
+		order_by="posting_date asc, creation asc",
+	)
+
+
 @frappe.whitelist()
 def list_adjustments(from_date, to_date):
 	"""Submitted VAT Adjustments landing in the period (shown under the 9 boxes)."""
 	_require()
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
-	filters = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]]}
-	if company:
-		filters["company"] = company
-	rows = frappe.get_all(
-		VAT_ADJUSTMENT, filters=filters,
-		fields=["name", "posting_date", "adjustment_type", "vat_box", "amount", "reason", "notice_ref"],
-		order_by="posting_date asc, creation asc",
+	return {"ok": True, "rows": _adjustments_in_period(from_date, to_date, docstatus=1)}
+
+
+# A Preparer may enter an adjustment but not put it into the return: only a user who may submit the
+# document (Approver or System Manager) does that. It matters because a return is recalculated when
+# it is filed, so anything posted after it was sent for approval is filed as well.
+def _can_post(doctype, doc=None):
+	return bool(frappe.has_permission(doctype, "submit", doc=doc))
+
+
+def post_or_hold(doc):
+	"""Save and submit, or save as a draft for an Approver. Returns True if submitted."""
+	doc.insert(ignore_permissions=True)
+	if not _can_post(doc.doctype):
+		return False
+	doc.submit()
+	return True
+
+
+def _confirm(doctype, name):
+	doc = frappe.get_doc(doctype, name)
+	if not _can_post(doctype, doc):
+		frappe.throw(
+			frappe._("Only a user with the '{0}' role can confirm this.").format(APPROVER_ROLE),
+			frappe.PermissionError,
+		)
+	if doc.docstatus != 0:
+		return {"ok": False, "message": f"{name} is not waiting for approval."}
+	# Submitting also asks for write permission, which an Approver does not have; the check above is the gate.
+	doc.flags.ignore_permissions = True
+	doc.submit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the approval must be stored before the figures are recalculated
+	return {"ok": True, "name": name, "message": f"{name} confirmed."}
+
+
+@frappe.whitelist()
+def confirm_adjustment(name):
+	"""Approver: put an adjustment that a Preparer entered into the return's figures."""
+	_require()
+	return _confirm(VAT_ADJUSTMENT, name)
+
+
+@frappe.whitelist()
+def confirm_schedule(name):
+	"""Approver: let a schedule that a Preparer entered generate its adjustments."""
+	_require()
+	return _confirm(VAT_ADJUSTMENT_SCHEDULE, name)
+
+
+def _remove(doctype, name, what):
+	"""Delete a draft, or cancel a submitted document if the user may cancel it."""
+	doc = frappe.get_doc(doctype, name)
+	allowed = (
+		frappe.has_permission(doctype, "cancel", doc=doc) if doc.docstatus == 1
+		else frappe.has_permission(doctype, "write", doc=doc) or _can_post(doctype, doc)
 	)
-	return {"ok": True, "rows": rows}
+	if not allowed:
+		frappe.throw(
+			frappe._("Only a user with the '{0}' role can remove {1}.").format(APPROVER_ROLE, name),
+			frappe.PermissionError,
+		)
+	if doc.docstatus == 1:
+		doc.flags.ignore_permissions = True
+		doc.cancel()
+	elif doc.docstatus == 0:
+		frappe.delete_doc(doctype, name, ignore_permissions=True)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the removal must be stored before the figures are recalculated
+	return {"ok": True, "message": f"{what} {name} {'cancelled' if doc.docstatus else 'removed'}."}
 
 
 # HMRC's own ceiling for net VAT due (VAT API, VAT_NET_VALUE). It also fits our columns.
@@ -3172,21 +3255,19 @@ def create_adjustment(posting_date, adjustment_type, vat_box, amount, reason,
 	doc.reason = reason
 	doc.notice_ref = notice_ref
 	doc.origin_period = origin_period
-	doc.insert(ignore_permissions=True)
-	doc.submit()
+	posted = post_or_hold(doc)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
-	return {"ok": True, "name": doc.name, "message": f"Adjustment {doc.name} recorded."}
+	return {"ok": True, "name": doc.name, "awaiting_approval": not posted, "message": (
+		f"Adjustment {doc.name} recorded." if posted
+		else f"Adjustment {doc.name} saved. An Approver must confirm it before it counts."
+	)}
 
 
 @frappe.whitelist()
 def cancel_adjustment(name):
-	"""Cancel a VAT Adjustment (reverses its effect on the figures)."""
-	_require("write")
-	doc = frappe.get_doc(VAT_ADJUSTMENT, name)
-	if doc.docstatus == 1:
-		doc.cancel()
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
-	return {"ok": True, "message": f"Adjustment {name} cancelled."}
+	"""Cancel a VAT Adjustment (reverses its effect on the figures), or remove one not yet confirmed."""
+	_require()
+	return _remove(VAT_ADJUSTMENT, name, "Adjustment")
 
 
 VAT_ADJUSTMENT_SCHEDULE = "VAT Adjustment Schedule"
@@ -3197,19 +3278,19 @@ def list_schedules():
 	"""Forward VAT-adjustment schedules (bad-debt / CGS / PE-annual) for the cockpit."""
 	_require()
 	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
-	filters = {"docstatus": 1}
+	filters = {"docstatus": ["<", 2]}
 	if company:
 		filters["company"] = company
 	rows = frappe.get_all(
 		VAT_ADJUSTMENT_SCHEDULE, filters=filters,
-		fields=["name", "schedule_type", "reference_doctype", "reference_name", "trigger_date",
+		fields=["name", "docstatus", "schedule_type", "reference_doctype", "reference_name", "trigger_date",
 				"vat_box", "amount", "status", "generated_adjustment", "generated_on"],
 		order_by="trigger_date asc, creation asc",
 	)
 	from frappe.utils import nowdate
 	today = nowdate()
-	due = sum(1 for r in rows if r.status == "Pending" and str(r.trigger_date) <= today)
-	return {"ok": True, "rows": rows, "due_now": due}
+	due = sum(1 for r in rows if r.docstatus == 1 and r.status == "Pending" and str(r.trigger_date) <= today)
+	return {"ok": True, "rows": rows, "due_now": due, "can_post": _can_post(VAT_ADJUSTMENT_SCHEDULE)}
 
 
 @frappe.whitelist()
@@ -3227,13 +3308,9 @@ def run_schedule_generation():
 
 @frappe.whitelist()
 def cancel_schedule(name):
-	"""Cancel a VAT Adjustment Schedule (and any adjustment it generated)."""
-	_require("write")
-	doc = frappe.get_doc(VAT_ADJUSTMENT_SCHEDULE, name)
-	if doc.docstatus == 1:
-		doc.cancel()
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
-	return {"ok": True, "message": f"Schedule {name} cancelled."}
+	"""Cancel a VAT Adjustment Schedule (and any adjustment it generated), or remove one not yet confirmed."""
+	_require()
+	return _remove(VAT_ADJUSTMENT_SCHEDULE, name, "Schedule")
 
 
 CAPITAL_GOODS_SCHEME = "Capital Goods Scheme"
@@ -3275,11 +3352,12 @@ def create_schedule(schedule_type, trigger_date, vat_box, amount, reason,
 	doc.notice_ref = notice_ref
 	doc.reference_doctype = reference_doctype
 	doc.reference_name = reference_name
-	doc.insert(ignore_permissions=True)
-	doc.flags.ignore_permissions = True
-	doc.submit()
+	posted = post_or_hold(doc)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
-	return {"ok": True, "name": doc.name, "message": f"Schedule {doc.name} created."}
+	return {"ok": True, "name": doc.name, "awaiting_approval": not posted, "message": (
+		f"Schedule {doc.name} created." if posted
+		else f"Schedule {doc.name} saved. An Approver must confirm it before it generates anything."
+	)}
 
 
 @frappe.whitelist()

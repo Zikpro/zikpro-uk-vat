@@ -36,6 +36,8 @@ window.mount_vat_cockpit = function (el) {
 				txnLoading: false,
 				txnMsg: "",
 				schedules: [],
+				schedCanPost: false,
+				adjDone: "",
 				schedBusy: false,
 				schedMsg: "",
 				schedDue: 0,
@@ -395,7 +397,7 @@ window.mount_vat_cockpit = function (el) {
 					callback: (r) => {
 						this.schedBusy = false;
 						const res = r.message || {};
-						if (res.ok) { this.schedules = res.rows || []; this.schedDue = res.due_now || 0; }
+						if (res.ok) { this.schedules = res.rows || []; this.schedDue = res.due_now || 0; this.schedCanPost = !!res.can_post; }
 					},
 					error: () => { this.schedBusy = false; },
 				});
@@ -421,6 +423,15 @@ window.mount_vat_cockpit = function (el) {
 					error: () => { this.schedBusy = false; },
 				});
 			},
+			confirmSchedule(name) {
+				this.schedBusy = true; this.schedMsg = "";
+				frappe.call({
+					method: "zikpro_uk_vat.cockpit.confirm_schedule",
+					args: { name },
+					callback: (r) => { this.schedMsg = (r.message || {}).message || ""; this.loadSchedules(); },
+					error: () => { this.schedBusy = false; },
+				});
+			},
 			addSchedule() {
 				const f = this.schedForm;
 				if (!f.trigger_date) { this.schedFormMsg = "Pick a trigger date."; return; }
@@ -439,6 +450,7 @@ window.mount_vat_cockpit = function (el) {
 						if (res.ok) {
 							this.showSchedForm = false;
 							this.schedForm = { schedule_type: "Bad Debt Relief", trigger_date: "", vat_box: "Box 4", amount: null, reason: "", notice_ref: "" };
+							this.schedMsg = res.message || "";
 							this.loadSchedules();
 						} else { this.schedFormMsg = res.message || "Could not create the schedule."; }
 					},
@@ -504,6 +516,7 @@ window.mount_vat_cockpit = function (el) {
 				this.submitResult = null;
 				this.submitMsg = "";
 				this.submitWarning = "";
+				this.adjDone = "";
 				this.calculate();
 			},
 			calculate() {
@@ -531,7 +544,7 @@ window.mount_vat_cockpit = function (el) {
 				if (!f.adjustment_type || !f.vat_box) { this.adjMsg = "Choose the adjustment type and the box it goes in."; return; }
 				if (!f.amount || Number(f.amount) === 0) { this.adjMsg = "Enter a non-zero amount."; return; }
 				if (!f.reason || !f.reason.trim()) { this.adjMsg = "A reason is required (audit trail)."; return; }
-				this.adjBusy = true; this.adjMsg = "";
+				this.adjBusy = true; this.adjMsg = ""; this.adjDone = "";
 				frappe.call({
 					method: "zikpro_uk_vat.cockpit.create_adjustment",
 					args: {
@@ -544,14 +557,24 @@ window.mount_vat_cockpit = function (el) {
 						if (res.ok) {
 							this.showAdjForm = false;
 							this.adjForm = { adjustment_type: "", vat_box: "", amount: null, reason: "", notice_ref: "" };
+							this.adjDone = res.awaiting_approval ? res.message : "";
 							this.calculate();
 						} else { this.adjMsg = res.message || "Could not save the adjustment."; }
 					},
 					error: () => { this.adjBusy = false; this.adjMsg = "Could not save the adjustment."; },
 				});
 			},
+			confirmAdj(name) {
+				this.adjBusy = true; this.adjDone = "";
+				frappe.call({
+					method: "zikpro_uk_vat.cockpit.confirm_adjustment",
+					args: { name },
+					callback: () => { this.adjBusy = false; this.calculate(); },
+					error: () => { this.adjBusy = false; },
+				});
+			},
 			cancelAdj(name) {
-				this.adjBusy = true;
+				this.adjBusy = true; this.adjDone = "";
 				frappe.call({
 					method: "zikpro_uk_vat.cockpit.cancel_adjustment",
 					args: { name },
@@ -1271,8 +1294,9 @@ window.mount_vat_cockpit = function (el) {
 									<td>{{ fmtDate(s.trigger_date) }}</td>
 									<td>{{ s.vat_box }}</td>
 									<td class="num">{{ fmtMoney(s.amount) }}</td>
-									<td><span :class="['vc-status', s.status==='Claimed' ? 'ok' : (s.status==='Pending' ? 'warn-pill' : 'off')]">{{ s.status }}</span></td>
-									<td><button v-if="s.status==='Pending'" class="vc-btn" :disabled="schedBusy" @click="cancelSchedule(s.name)">Cancel</button></td>
+									<td><span :class="['vc-status', s.status==='Claimed' ? 'ok' : (s.status==='Pending' ? 'warn-pill' : 'off')]">{{ s.docstatus ? s.status : 'Waiting for approval' }}</span></td>
+									<td><button v-if="!s.docstatus && schedCanPost" class="vc-btn primary" :disabled="schedBusy" @click="confirmSchedule(s.name)">Confirm</button>
+										<button v-if="s.docstatus ? (s.status==='Pending' && schedCanPost) : true" class="vc-btn" :disabled="schedBusy" @click="cancelSchedule(s.name)">Cancel</button></td>
 								</tr>
 							</tbody>
 						</table>
@@ -1433,13 +1457,34 @@ window.mount_vat_cockpit = function (el) {
 												<td>{{ a.vat_box }}</td>
 												<td class="num">{{ fmtMoney(a.amount) }}</td>
 												<td>{{ a.reason }}</td>
-												<td><button class="vc-btn" :disabled="adjBusy" @click="cancelAdj(a.name)">Remove</button></td>
+												<td><button v-if="figures.can_post_adjustments" class="vc-btn" :disabled="adjBusy" @click="cancelAdj(a.name)">Remove</button></td>
 											</tr>
 										</tbody>
 									</table>
-									<div v-else class="text-muted" style="margin-bottom:10px">No adjustments for this period.</div>
-									<button v-if="!showAdjForm" class="vc-btn" @click="showAdjForm = true">+ Add adjustment</button>
-									<div v-else class="vc-card" style="max-width:none; padding:14px 16px">
+									<div v-else class="text-muted" style="margin-bottom:10px">No adjustments in these figures.</div>
+									<template v-if="(figures.adjustments_waiting || []).length">
+										<div class="vc-note warn">Waiting for approval — not in the boxes above until an Approver confirms them.</div>
+										<table class="vc-table" style="margin-bottom:10px">
+											<thead><tr><th>Date</th><th>Type</th><th>Box</th><th class="num">Amount</th><th>Reason</th><th>Entered by</th><th></th></tr></thead>
+											<tbody>
+												<tr v-for="a in figures.adjustments_waiting" :key="a.name">
+													<td>{{ fmtDate(a.posting_date) }}</td>
+													<td>{{ a.adjustment_type }}</td>
+													<td>{{ a.vat_box }}</td>
+													<td class="num">{{ fmtMoney(a.amount) }}</td>
+													<td>{{ a.reason }}</td>
+													<td>{{ a.owner }}</td>
+													<td>
+														<button v-if="figures.can_post_adjustments" class="vc-btn primary" :disabled="adjBusy" @click="confirmAdj(a.name)">Confirm</button>
+														<button class="vc-btn" :disabled="adjBusy" @click="cancelAdj(a.name)">Remove</button>
+													</td>
+												</tr>
+											</tbody>
+										</table>
+									</template>
+									<div v-if="adjDone" class="vc-note ok-note">{{ adjDone }}</div>
+									<button v-if="!showAdjForm && (userRoles.is_preparer || userRoles.is_sysmgr)" class="vc-btn" @click="showAdjForm = true">+ Add adjustment</button>
+									<div v-if="showAdjForm" class="vc-card" style="max-width:none; padding:14px 16px">
 										<div class="vc-filter">
 											<label>Type
 												<select v-model="adjForm.adjustment_type"><option value="" disabled>Choose…</option><option v-for="t in adjTypes" :key="t">{{ t }}</option></select>
@@ -1460,7 +1505,7 @@ window.mount_vat_cockpit = function (el) {
 											<button class="vc-btn primary" :disabled="adjBusy" @click="addAdjustment">{{ adjBusy ? 'Saving…' : 'Save adjustment' }}</button>
 											<button class="vc-btn" :disabled="adjBusy" @click="showAdjForm = false; adjMsg = ''">Cancel</button>
 										</div>
-										<div class="vc-hint" style="margin-top:6px">Adjustment lands in this period and folds into the boxes above. Box 3 and Box 5 are calculated automatically.</div>
+										<div class="vc-hint" style="margin-top:6px"><template v-if="figures.can_post_adjustments">Adjustment lands in this period and folds into the boxes above.</template><template v-else>An Approver must confirm the adjustment before it counts in the boxes above.</template> Box 3 and Box 5 are calculated automatically.</div>
 									</div>
 								</div>
 

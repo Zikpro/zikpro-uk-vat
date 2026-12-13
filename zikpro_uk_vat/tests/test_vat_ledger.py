@@ -115,3 +115,61 @@ def prove_ledger_e2e():
 	passed = sum(1 for v in res.values() if v)
 	print(f"LEDGER E2E PROOF {passed}/{len(res)}: {res}", flush=True)
 	return res
+
+
+def prove_entries_are_made_again():
+	"""Invoices posted before the VAT accounts were set up: the daily job puts their VAT right, once,
+	and leaves alone what is already right and what has been filed."""
+	from zikpro_uk_vat.tests.test_foreign_currency import _pay
+	from zikpro_uk_vat.tests.test_ledger_lifecycle import _cleanup, _company, _mk_invoice
+
+	res, company = {}, _company()
+	settings = c._connection()["settings"]
+	_cleanup()
+	mapped = {f: frappe.db.get_value(c.VAT_SETTINGS, settings, f) for f in ("vat_accounting_scheme",)}
+
+	def figures(name, event="Accrued"):
+		return [(flt(e.vat_amount), flt(e.net_amount)) for e in _entries(c.SALES_INVOICE, name, event)]
+
+	def hide(hidden):
+		# the accounts as they were before anyone set them up
+		frappe.db.sql(
+			"update `tabMTD VAT Account` set parent=%s where parent=%s",
+			(f"{settings}-hidden", settings) if hidden else (settings, f"{settings}-hidden"),
+		)
+
+	in_scheduler = frappe.get_hooks("scheduler_events").get("daily_long") or []
+	res["runs_daily"] = "zikpro_uk_vat.vat_ledger.remake_all_entries" in in_scheduler
+	try:
+		frappe.db.set_value(c.VAT_SETTINGS, settings, "vat_accounting_scheme", c.CASH)
+		early, filed, paid = (_mk_invoice(c.SALES_INVOICE, "2017-08-15", 100) for _ in range(3))
+		for doc in (early, filed, paid):
+			doc.reload()
+		hide(True)
+		for doc in (early, filed, paid):
+			vl.record_invoice_accrual(doc)
+		_pay(paid, 60, "2017-09-01")
+		res["starts_wrong"] = [figures(d.name) for d in (early, filed, paid)] == [[(0, 100)]] * 3 and figures(paid.name, "Realised") == [(0, 50)]
+		hide(False)
+		vl._write(filed, "Filed", "Accrual", "Box 1", 100, 20)
+		right = _mk_invoice(c.SALES_INVOICE, "2017-08-16", 100)
+		kept = _entries(c.SALES_INVOICE, right.name)[0].name
+
+		vl.remake_all_entries()
+		res["vat_put_right"] = figures(early.name) == [(20, 100)]
+		res["payment_put_right"] = figures(paid.name, "Realised") == [(10, 50)] and figures(paid.name) == [(20, 100)]
+		res["status_follows"] = frappe.db.get_value(c.SALES_INVOICE, paid.name, "vat_status") == "Partially claimed"
+		res["filed_left_alone"] = figures(filed.name) == [(0, 100)]
+		res["right_one_not_rewritten"] = _entries(c.SALES_INVOICE, right.name)[0].name == kept
+		res["second_run_changes_nothing"] = vl.remake_entries(company) == 0 and len(figures(early.name)) == 1
+	finally:
+		hide(False)
+		for name in frappe.get_all("Payment Entry", filters={"reference_no": "LEDGERTEST FX"}, pluck="name"):
+			payment = frappe.get_doc("Payment Entry", name)
+			payment.cancel()
+			frappe.delete_doc("Payment Entry", name, force=True, ignore_permissions=True)
+		_cleanup()
+		frappe.db.set_value(c.VAT_SETTINGS, settings, mapped)
+		frappe.db.commit()
+	print(f"ENTRIES MADE AGAIN {sum(map(bool, res.values()))}/{len(res)}: {[k for k, v in res.items() if not v]}", flush=True)
+	return res

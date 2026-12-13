@@ -302,6 +302,10 @@ scheduler_events = {
         # the cockpit. Read-only; logs to Error Log.
         "zikpro_uk_vat.cockpit.flag_environment_incoherence",
     ],
+    "daily_long": [
+        # Invoices posted before the VAT accounts were set up have £0 in the VAT Ledger.
+        "zikpro_uk_vat.vat_ledger.remake_all_entries",
+    ],
 }
 
 # scheduler_events = {

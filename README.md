@@ -17,6 +17,8 @@ Purchase invoices already in your books and submitted straight to HMRC.
 - **Submit** the return with HMRC's legal declaration, and keep the receipt
 - **Fraud-Prevention Headers** as HMRC requires
 - **View** your VAT liabilities and payments as HMRC has them
+- **Several companies on one site** — choose the company at the top of the screen; each has its own
+  VAT number, HMRC sign-in, figures and returns. A VAT group's combined return is not supported.
 - A single **VAT cockpit** — prepare, drill from each box down to the exact invoice, file
 
 ## Requirements

@@ -20,7 +20,9 @@ def execute(filters=None):
 	if not doc.period_start_date or not doc.period_end_date:
 		frappe.throw("Please set Period Start and End Dates in the VAT Return")
 
-	fig = cockpit.get_return_figures(str(doc.period_start_date), str(doc.period_end_date))
+	fig = cockpit.get_return_figures(
+		str(doc.period_start_date), str(doc.period_end_date), company=doc.company
+	)
 	boxes = fig["boxes"]
 
 	columns = [

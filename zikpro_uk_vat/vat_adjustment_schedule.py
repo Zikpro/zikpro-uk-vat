@@ -171,19 +171,18 @@ def restore_relief_on_payment_cancel(payment_doc, method=None):
 # and is absent from this free base tree. Base's cockpit CGS methods delegate to it via _pro().
 
 
-def generate_due_adjustments(as_of=None):
+def generate_due_adjustments(as_of=None, company=None):
 	"""Materialise every Pending, submitted schedule whose trigger_date has arrived
 	and which is still eligible. Idempotent (status-gated: a schedule generates once).
-	Safe to run daily. Returns {generated, not_eligible}."""
+	Safe to run daily, for every company; the button passes one company. Returns {generated, not_eligible}."""
 	as_of = as_of or nowdate()
 	counts = {"generated": 0, "not_eligible": 0}
 	if not frappe.db.exists("DocType", SCHEDULE):
 		return counts
-	due = frappe.get_all(
-		SCHEDULE,
-		filters={"docstatus": 1, "status": "Pending", "trigger_date": ["<=", as_of]},
-		pluck="name",
-	)
+	filters = {"docstatus": 1, "status": "Pending", "trigger_date": ["<=", as_of]}
+	if company:
+		filters["company"] = company
+	due = frappe.get_all(SCHEDULE, filters=filters, pluck="name")
 	for name in due:
 		sched = _claim(name, "Pending")
 		if not sched:

@@ -33,4 +33,8 @@ def get_context(context):
 	settings, err = cockpit.complete_oauth(
 		frappe.form_dict.get("code"), frappe.form_dict.get("state"),
 		broker_code=frappe.form_dict.get("broker_code"), nonce=frappe.form_dict.get("nonce"))
+	if err:  # the Connect tab shows this reason; "please try again" cannot help with a wrong VAT number
+		frappe.cache().set_value(cockpit.connect_error_key(), err, expires_in_sec=600)
+	else:
+		frappe.cache().delete_value(cockpit.connect_error_key())
 	_back("error" if err else "success", settings)

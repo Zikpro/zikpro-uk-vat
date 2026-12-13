@@ -104,3 +104,12 @@ body.vat-cockpit-fullscreen .page-container { padding-top: 10px; }
 .vc-treat-table th:nth-child(3), .vc-treat-table td:nth-child(3) { width: 15%; }
 .vc-treat-table .tc-center { text-align: center; }
 .vc-adv-toggle { display: inline-block; font-weight: 600; }
+/* a button that looks like the text around it: reachable with the keyboard, unlike a click on text */
+.vc-plain { border: 0; background: none; padding: 4px 6px; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.vc-plain.vc-adv-toggle { padding: 4px 0; font-size: 12px; color: var(--text-muted); font-weight: 600; }
+.vat-cockpit button:focus-visible, .vat-cockpit a:focus-visible, .vat-cockpit input:focus-visible,
+.vat-cockpit select:focus-visible { outline: 2px solid #1a56db; outline-offset: 2px; }
+.vc-note a, .vc-hint a, .vc-card p a, .vc-card li a { text-decoration: underline; }
+/* read out by a screen reader, not shown */
+.vc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-width: 900px) { .vc-grid.vc-grid-money { grid-template-columns: 5fr 2fr; } }

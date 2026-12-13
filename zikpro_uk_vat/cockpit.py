@@ -394,6 +394,10 @@ _HMRC_CODE_HELP = {
 	"NOT_FOUND": "HMRC has no VAT record for {vrn} for this period.",
 	"INVALID_DATE_RANGE": "The date range is not one HMRC accepts for this VAT number.",
 	"MESSAGE_THROTTLED_OUT": "HMRC is rate-limiting us. Please try again shortly.",
+	"RULE_INSOLVENT_TRADER": (
+		"HMRC has the business with VAT number {vrn} recorded as insolvent and does not give out its "
+		"VAT information this way. Please contact HMRC, or the insolvency practitioner."
+	),
 }
 
 
@@ -670,7 +674,13 @@ def get_connection_status():
 	# Pre-flight readiness panel (green/amber/red) — guide before the submit.
 	c["readiness"] = _readiness(c)
 	c["public_host"] = _is_public_host()
+	c["connect_error"] = frappe.cache().get_value(connect_error_key())
 	return c
+
+
+def connect_error_key():
+	"""Why this user's last sign-in at HMRC was not completed (written by /oauth-callback)."""
+	return f"uk_vat_connect_error:{frappe.session.user}"
 
 
 ACCRUAL = "Standard (Accrual)"
@@ -4279,14 +4289,29 @@ def get_liabilities():
 	return _dated_list("liabilities", "liabilities", "liabilities")
 
 
+def _period_money(charges):
+	"""(charged, outstanding, paid) over every charge HMRC holds for one period.
+
+	HMRC can hold several charges for a period (the return, an assessment, a surcharge), and an amount
+	below zero is money HMRC owes the business. `outstandingAmount` is optional in HMRC's API: when it
+	is missing nothing is assumed, so the figure is None and the period is never called paid.
+	"""
+	if not charges:
+		return None, None, None
+	charged = sum(Decimal(str(c.get("originalAmount") or 0)) for c in charges)
+	known = [Decimal(str(c["outstandingAmount"])) for c in charges if c.get("outstandingAmount") is not None]
+	if len(known) < len(charges):
+		return float(charged), None, (False if any(a > 0 for a in known) else None)
+	return float(charged), float(sum(known)), not any(a > 0 for a in known)
+
+
 def _period_status_row(o, by_period, today):
 	"""One filing+payment status row for a single obligation. Extracted so
 	get_period_status stays a thin orchestration loop (CH-1)."""
 	from frappe.utils import date_diff
 
 	due = o.get("due")
-	lia = by_period.get((o.get("start"), o.get("end")))
-	outstanding = float(lia.get("outstandingAmount") or 0) if lia else None
+	charged, outstanding, paid = _period_money(by_period.get((o.get("start"), o.get("end"))))
 	days = date_diff(due, today) if due else None
 	return {
 		"periodKey": o.get("periodKey"),
@@ -4295,12 +4320,12 @@ def _period_status_row(o, by_period, today):
 		"due": due,
 		"filed": o.get("status") == "F",
 		"received": o.get("received"),
-		"amount_due": float(lia.get("originalAmount") or 0) if lia else None,
+		"amount_due": charged,
 		"outstanding": outstanding,
-		"paid": (outstanding == 0) if lia else None,
+		"paid": paid,
 		"days_to_due": days,
 		"filing_overdue": bool(due and o.get("status") != "F" and days is not None and days < 0),
-		"payment_overdue": bool(lia and outstanding and days is not None and days < 0),
+		"payment_overdue": bool(paid is False and days is not None and days < 0),
 	}
 
 
@@ -4324,11 +4349,11 @@ def get_period_status():
 	liab = get_liabilities()
 	pay = get_payments()
 
-	# Index liabilities by tax period so a filing period can be matched to money owed.
+	# Group the charges by tax period so a filing period can be matched to money owed.
 	by_period = {}
 	for item in liab.get("items", []) if liab.get("ok") else []:
 		tp = item.get("taxPeriod") or {}
-		by_period[(tp.get("from"), tp.get("to"))] = item
+		by_period.setdefault((tp.get("from"), tp.get("to")), []).append(item)
 
 	today = nowdate()
 	periods = [_period_status_row(o, by_period, today) for o in obl.get("obligations", [])]

@@ -13,7 +13,7 @@ import frappe
 from frappe.model.document import Document
 from frappe.utils import flt
 
-from zikpro_uk_vat.cockpit import amount_problem
+from zikpro_uk_vat.cockpit import amount_problem, wrong_company
 
 _DERIVED_BOXES = ("Box 3", "Box 5")
 
@@ -22,7 +22,7 @@ class VATAdjustmentSchedule(Document):
 	def validate(self):
 		if self.vat_box in _DERIVED_BOXES:
 			frappe.throw(frappe._("Box 3 and Box 5 are calculated automatically — schedule Box 1, 2, 4, 6 or 7."))
-		problem = amount_problem(flt(self.amount))
+		problem = amount_problem(flt(self.amount)) or wrong_company(self.reference_doctype, self.reference_name, self.company)
 		if problem:
 			frappe.throw(frappe._(problem))
 

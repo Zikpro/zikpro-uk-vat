@@ -866,6 +866,19 @@ def _switch_date(effective_year):
 	return frappe.db.get_value("Fiscal Year", effective_year, "year_start_date")
 
 
+# What an invoice's share paid or unpaid is worked out from.
+_TOTAL_FIELDS = ("currency", "party_account_currency", "grand_total", "base_grand_total")
+
+
+def invoice_share(inv, amount):
+	"""The share of an invoice that `amount` is. ERPNext keeps what is paid and what is owed in the
+	currency of the customer's or supplier's account, so it is compared with the total in that
+	currency. The share is then applied to the sterling VAT on the invoice (Notice 731, 5.10-5.11)."""
+	foreign = inv.get("party_account_currency") and inv.get("party_account_currency") == inv.get("currency")
+	total = float(inv.get("grand_total" if foreign else "base_grand_total") or 0)
+	return float(amount or 0) / total if total else 0.0
+
+
 def _outstanding_vat_net(doctype, switch, company):
 	"""Notice 731 §6.4: VAT + net still UNPAID on invoices dated before the switch —
 	the amount that would otherwise fall between the two schemes. Apportioned by the
@@ -874,7 +887,7 @@ def _outstanding_vat_net(doctype, switch, company):
 		doctype,
 		filters={"docstatus": 1, "company": company, "posting_date": ["<", switch],
 				 "outstanding_amount": [">", 0]},
-		fields=["name", "base_net_total", "base_grand_total", "outstanding_amount"],
+		fields=["name", "base_net_total", "outstanding_amount", *_TOTAL_FIELDS],
 	)
 	if not rows:
 		return 0.0, 0.0
@@ -886,10 +899,7 @@ def _outstanding_vat_net(doctype, switch, company):
 	excluded = _excluded_net_by_parent(item_child, doctype, names, _outside_scope_templates())
 	tot_vat = tot_net = 0.0
 	for r in rows:
-		grand = float(r.base_grand_total or 0)
-		if not grand:
-			continue
-		frac = float(r.outstanding_amount or 0) / grand
+		frac = invoice_share(r, r.outstanding_amount)
 		tot_vat += vat_map.get(r.name, 0.0) * frac
 		tot_net += (float(r.base_net_total or 0) - excluded.get(r.name, 0.0)) * frac
 	return _r2(tot_vat), _r2(tot_net)
@@ -3990,7 +4000,7 @@ def _cash_load_side(ref_doctype, payment_type, from_date, to_date, company):
 		for i in frappe.get_all(
 			ref_doctype,
 			filters={"name": ["in", inv_names]},
-			fields=["name", "base_net_total", "base_grand_total", "is_return", "vat_cash_excluded"],
+			fields=["name", "base_net_total", "is_return", "vat_cash_excluded", *_TOTAL_FIELDS],
 		)
 	}
 	child = SALES_TAXES if ref_doctype == SALES_INVOICE else PURCHASE_TAXES
@@ -4014,10 +4024,9 @@ def _cash_paid_row(r, ref_doctype, info, pes, vat_map, excluded):
 	inv = info.get(r.reference_name)
 	if not inv or inv.get("vat_cash_excluded"):
 		return None
-	grand = float(inv.base_grand_total or 0)
-	if not grand:
+	frac = invoice_share(inv, r.allocated_amount)
+	if not frac:
 		return None
-	frac = float(r.allocated_amount or 0) / grand
 	pe = pes[r.parent]
 	net_in_scope = float(inv.base_net_total or 0) - excluded.get(r.reference_name, 0.0)
 	return {

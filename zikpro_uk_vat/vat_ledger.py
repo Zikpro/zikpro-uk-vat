@@ -137,10 +137,9 @@ def record_payment_realisation(doc, method=None):
 		if inv_dt not in (c.SALES_INVOICE, c.PURCHASE_INVOICE) or not ref.get("reference_name"):
 			continue
 		inv = frappe.get_doc(inv_dt, ref.reference_name)
-		grand = flt(inv.get("base_grand_total") or 0)
-		if not grand:
+		frac = c.invoice_share(inv, ref.get("allocated_amount"))
+		if not frac:
 			continue
-		frac = flt(ref.get("allocated_amount") or 0) / grand
 		vat, net = _invoice_vat_net(inv)
 		if not vat and not net:
 			continue

@@ -26,8 +26,8 @@ Purchase invoices already in your books and submitted straight to HMRC.
 - A UK VAT registration and a Government Gateway login enrolled for MTD for VAT
 
 ## Filing to HMRC
-Filing goes through ZikPro's OAuth broker. For a hosted, always-current build, install
-from the Frappe Cloud Marketplace — that is the copy ZikPro supports for live filing.
+Filing goes through ZikPro's OAuth broker. Install from the Frappe Cloud Marketplace, or on your
+own server: live filing is supported on both, on the same terms.
 **Sandbox is self-serve and free:** open the VAT cockpit, choose Connect, then Get
 sandbox access to provision a test VAT number and try a full filing (nothing is sent to
 HMRC). **Production** files real returns and needs a vetted token. A production site must

@@ -186,10 +186,22 @@ def prove_direct_filing_gates():
 			out = _direct(SYSM)
 			res["production_needs_a_recorded_mfa_login"] = bool(out.get("mfa_required")) and not f.posted
 		with _Filing(production=True) as f:
-			out = _direct("Administrator")  # exempt from Frappe 2FA, so the generic advice can't apply
+			out = _direct("Administrator")  # a shared account: the filing must name a person
 			res["administrator_is_told_to_file_as_a_named_user"] = (
 				bool(out.get("mfa_required")) and "named System Manager" in out.get("message", "")
 				and not f.posted)
+		# Frappe asks Administrator for a code too when the role All has 2FA, which is what turning
+		# it on in System Settings does. A confirmed code must not open the gate.
+		all_2fa = frappe.db.get_value("Role", "All", "two_factor_auth")
+		frappe.db.set_value("Role", "All", "two_factor_auth", 1)
+		_login("Administrator", otp="123456")
+		with _Filing(production=True) as f:
+			out = _direct("Administrator")
+			res["administrator_is_refused_even_with_a_code"] = (
+				bool(frappe.db.exists(MFA_STORE, {"user": "Administrator"}))
+				and bool(out.get("mfa_required")) and not f.posted)
+		frappe.db.delete(MFA_STORE, {"user": "Administrator"})
+		frappe.db.set_value("Role", "All", "two_factor_auth", all_2fa)
 		_login(SYSM, otp="123456")
 		with _Filing(production=True) as f:
 			_direct(SYSM)

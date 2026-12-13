@@ -419,6 +419,69 @@ def prove_repay():
 	return res
 
 
+def prove_repay_undone():
+	"""A bounced payment: cancelling the payment that triggered the repayment leaves the sale
+	unpaid again, so the relief must stand again. Where the repayment has already been declared
+	to HMRC that return is left alone and the relief is taken again in the current period."""
+	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+	from zikpro_uk_vat import vat_adjustment_schedule as vs
+	_cleanup_schedules(); _cleanup_adjustments(); _cleanup()
+	res, real_commit = {}, frappe.db.commit
+	frappe.db.commit = lambda *a, **k: None  # everything below is rolled back
+	try:
+		si = _mk_invoice(c.SALES_INVOICE, "2017-08-15", 1000)
+		s = _mk_schedule(si.name, "2017-08-16", amount=200)
+		vs.generate_due_adjustments(as_of="2017-09-30")
+
+		def live():
+			return sorted(flt(a) for a in frappe.get_all(
+				"VAT Adjustment", filters={"docstatus": 1, "origin_name": si.name}, pluck="amount"))
+
+		def status():
+			return frappe.db.get_value("VAT Adjustment Schedule", s.name, "status")
+
+		def pay(amount=None):
+			pe = get_payment_entry("Sales Invoice", si.name)
+			if amount:
+				pe.paid_amount = pe.received_amount = pe.references[0].allocated_amount = amount
+			pe.reference_no, pe.reference_date = f"{TAG}-PAY", "2017-10-05"
+			pe.insert(ignore_permissions=True)
+			pe.flags.ignore_permissions = True
+			pe.submit()
+			return pe
+
+		part = pay(500)
+		res["part_payment_repays_nothing"] = (live(), status()) == ([200], "Claimed")
+		rest = pay()
+		res["full_payment_repays"] = (live(), status()) == ([-200, 200], "Reversed")
+		rest.cancel()
+		res["cancelled_payment_restores_relief"] = (live(), status()) == ([200], "Claimed")
+		part.cancel()
+		res["earlier_payment_cancelled_changes_nothing"] = (live(), status()) == ([200], "Claimed")
+
+		# Paid again, and this time the return holding the repayment has been filed.
+		again = pay()
+		res["paid_again_repays_again"] = (live(), status()) == ([-200, 200], "Reversed")
+		filed = frappe.new_doc(c.UK_MTD_VAT_RETURN)
+		filed.update({"company": _company(), "reference_key": f"{TAG}-F",
+					  "period_start_date": frappe.utils.add_days(frappe.utils.nowdate(), -5),
+					  "period_end_date": frappe.utils.add_days(frappe.utils.nowdate(), 5), "docstatus": 1})
+		filed.db_insert()
+		again.cancel()
+		res["filed_repayment_is_left_and_relief_retaken"] = (live(), status()) == ([-200, 200, 200], "Claimed")
+
+		# Cancelling the schedule takes everything it produced with it.
+		frappe.get_doc("VAT Adjustment Schedule", s.name).cancel()
+		res["cancelled_schedule_leaves_nothing"] = (live(), status()) == ([], "Cancelled")
+	finally:
+		frappe.db.rollback()
+		frappe.db.commit = real_commit
+	passed = sum(1 for v in res.values() if v)
+	print(f"REPAY UNDONE PROOF {passed}/{len(res)}: {res}", flush=True)
+	return res
+
+
 def prove_snapshot():
 	"""Filing freezes the Notice 700/22 VAT account onto the return; calculation_notes
 	for a FILED period then serves that frozen snapshot, not a live recompute."""

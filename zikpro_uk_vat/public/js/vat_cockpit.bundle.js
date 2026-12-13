@@ -4,11 +4,17 @@
 import { createApp } from "vue/dist/vue.esm-bundler.js";
 
 // Exposed to the (non-bundled) page JS, which calls this after frappe.require loads the bundle.
-window.mount_vat_cockpit = function (el) {
-	createApp({
+const LAST_COMPANY = "uk_vat_company"; // the company chosen last time, in this browser
+
+window.mount_vat_cockpit = function (el, start = {}) {
+	const app = createApp({
 		data() {
 			return {
-				active: "dashboard",
+				active: start.tab || "dashboard",
+				company: "",
+				companies: [],
+				companyMsg: "",
+				ready: false,
 				loading: true,
 				dash: {},
 				conn: {},
@@ -137,6 +143,10 @@ window.mount_vat_cockpit = function (el) {
 			current() {
 				return this.tabs.find((t) => t.key === this.active) || this.tabs[0];
 			},
+			filing() {
+				// A request that HMRC may already be answering: stay on this company until it is back.
+				return !!(this.submitting || this.prepBusy || this.approveBusyFor || this.connBusy || this.sandboxBusy);
+			},
 			filingBlockers() {
 				// What would stop THIS user filing live right now — said before the button.
 				return (this.conn?.readiness || []).filter(
@@ -146,7 +156,58 @@ window.mount_vat_cockpit = function (el) {
 		},
 		watch: {
 			active(tab) {
+				this.loadTab(tab);
+			},
+		},
+		mounted() {
+			// Returning from the HMRC OAuth round-trip: /oauth-callback bounces here with ?connect=...
+			const params = new URLSearchParams(window.location.search);
+			const connect = params.get("connect");
+			if (connect && !start.company) {
+				this.active = "connect";
+				this.connResult = connect;
+			}
+			this.loadCompanies(start.company || params.get("company") || localStorage.getItem(LAST_COMPANY));
+		},
+		methods: {
+			call(opts) {
+				// Every request names the company on the screen, so the server never has to guess it.
+				return frappe.call({ ...opts, args: { ...opts.args, company: this.company || undefined } });
+			},
+			loadCompanies(wanted) {
+				this.call({
+					method: "zikpro_uk_vat.cockpit.get_companies",
+					callback: (r) => {
+						const res = r.message || {};
+						this.companies = res.companies || [];
+						const known = this.companies.some((c) => c.name === wanted);
+						this.company = (known ? wanted : res.current) || "";
+						this.ready = true;
+						this.loadDashboard();
+						this.loadConnection();
+						this.loadUserRoles();
+						this.loadSchedules();
+						this.loadTab(this.active);
+					},
+					error: () => {
+						this.loading = false;
+						this.connLoading = false;
+						this.companyMsg = "Could not load your companies. Please reload the page.";
+					},
+				});
+			},
+			switchCompany(name) {
+				if (name === this.company) return;
+				localStorage.setItem(LAST_COMPANY, name);
+				history.replaceState(history.state, "", `${window.location.pathname}?company=${encodeURIComponent(name)}`);
+				// Start the page again rather than clearing fields one by one: an answer still on its
+				// way for the previous company then has nowhere to land.
+				app.unmount();
+				window.mount_vat_cockpit(el, { company: name, tab: this.active });
+			},
+			loadTab(tab) {
 				// Lazy-load each screen's data the first time its tab is opened.
+				if (!this.ready) return; // the company is not known yet
 				if (tab === "reports" && !this.txnLoaded) this.loadReports();
 				if (tab === "prepare" && !this.prepLoaded) this.loadPrepObligations();
 				if (tab === "prepare") this.loadConnection();
@@ -154,31 +215,19 @@ window.mount_vat_cockpit = function (el) {
 				if (tab === "history" && !this.histLoaded) this.loadHistory();
 				if (tab === "settings" && !this.setLoaded) this.loadSettings();
 			},
-		},
-		mounted() {
-			// Returning from the HMRC OAuth round-trip: /oauth-callback bounces here with ?connect=...
-			const params = new URLSearchParams(window.location.search);
-			const connect = params.get("connect");
-			if (connect) {
-				this.active = "connect";
-				this.connResult = connect;
-			}
-			this.loadDashboard();
-			this.loadConnection();
-			this.loadUserRoles();
-			this.loadSchedules();
-		},
-		methods: {
 			loadUserRoles() {
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.user_vat_roles",
-					callback: (r) => { this.userRoles = r.message || {}; },
+					callback: (r) => {
+						this.userRoles = r.message || {};
+						if (this.active === "prepare") this.loadPendingApprovals();
+					},
 				});
 			},
 			loadPendingApprovals() {
 				if (!this.userRoles.is_approver) return;
 				this.pendBusy = true;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.list_pending_approvals",
 					callback: (r) => {
 						this.pendBusy = false;
@@ -191,7 +240,7 @@ window.mount_vat_cockpit = function (el) {
 				if (!this.selectedObl) return;
 				this.prepBusy = true;
 				this.prepActionMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.prepare_return",
 					args: { period_key: this.selectedObl.periodKey, from_date: this.selectedObl.start, to_date: this.selectedObl.end },
 					callback: (r) => {
@@ -211,7 +260,7 @@ window.mount_vat_cockpit = function (el) {
 				const proceed = () => {
 					this.approveBusyFor = row.name;
 					this.prepActionMsg = "";
-					frappe.call({
+					this.call({
 						method: "zikpro_uk_vat.cockpit.approve_and_submit",
 						args: { return_name: row.name, finalised: true },
 						callback: (r) => {
@@ -231,13 +280,18 @@ window.mount_vat_cockpit = function (el) {
 					});
 				};
 				frappe.confirm(
-					__('<strong>UK HMRC Legal Declaration</strong><br><br>When you submit this VAT information, you are making a legal declaration that the information is true and complete. A false declaration can result in prosecution.<br><br>Would you like to proceed?'),
+					this.whoseReturn(row.period_start_date, row.period_end_date) + __('<strong>UK HMRC Legal Declaration</strong><br><br>When you submit this VAT information, you are making a legal declaration that the information is true and complete. A false declaration can result in prosecution.<br><br>Would you like to proceed?'),
 					proceed
 				);
 			},
+			whoseReturn(from, to) {
+				// Said above HMRC's own wording: with several companies, whose return this is.
+				const esc = frappe.utils.escape_html;
+				return `<p><strong>${esc(this.company)}</strong>, VAT number ${esc(this.conn.vrn || "")}<br>${this.fmtDate(from)} – ${this.fmtDate(to)}</p>`;
+			},
 			loadDashboard() {
 				this.loading = true;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_dashboard_data",
 					callback: (r) => {
 						this.dash = r.message || {};
@@ -261,7 +315,7 @@ window.mount_vat_cockpit = function (el) {
 				// Period status = filing AND payment (two separate duties, two deadlines).
 				this.liabLoading = true;
 				this.payLoading = true;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_period_status",
 					callback: (r) => {
 						this.oblLoading = false;
@@ -307,7 +361,7 @@ window.mount_vat_cockpit = function (el) {
 			loadPenalties() {
 				this.penLoading = true;
 				this.penMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_penalties",
 					callback: (r) => {
 						this.penLoading = false;
@@ -324,7 +378,7 @@ window.mount_vat_cockpit = function (el) {
 			loadLiabilities() {
 				this.liabLoading = true;
 				this.liabMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_liabilities",
 					callback: (r) => {
 						this.liabLoading = false;
@@ -341,7 +395,7 @@ window.mount_vat_cockpit = function (el) {
 			loadPayments() {
 				this.payLoading = true;
 				this.payMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_payments",
 					callback: (r) => {
 						this.payLoading = false;
@@ -358,7 +412,7 @@ window.mount_vat_cockpit = function (el) {
 			loadReports() {
 				this.txnLoading = true;
 				this.txnMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_vat_transactions",
 					args: { from_date: this.txnFrom || undefined, to_date: this.txnTo || undefined },
 					callback: (r) => {
@@ -392,7 +446,7 @@ window.mount_vat_cockpit = function (el) {
 			},
 			loadSchedules() {
 				this.schedBusy = true;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.list_schedules",
 					callback: (r) => {
 						this.schedBusy = false;
@@ -404,7 +458,7 @@ window.mount_vat_cockpit = function (el) {
 			},
 			runSchedules() {
 				this.schedBusy = true; this.schedMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.run_schedule_generation",
 					callback: (r) => {
 						this.schedBusy = false;
@@ -416,7 +470,7 @@ window.mount_vat_cockpit = function (el) {
 			},
 			cancelSchedule(name) {
 				this.schedBusy = true;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.cancel_schedule",
 					args: { name },
 					callback: () => { this.schedBusy = false; this.loadSchedules(); },
@@ -425,7 +479,7 @@ window.mount_vat_cockpit = function (el) {
 			},
 			confirmSchedule(name) {
 				this.schedBusy = true; this.schedMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.confirm_schedule",
 					args: { name },
 					callback: (r) => { this.schedMsg = (r.message || {}).message || ""; this.loadSchedules(); },
@@ -438,7 +492,7 @@ window.mount_vat_cockpit = function (el) {
 				if (!f.amount || Number(f.amount) === 0) { this.schedFormMsg = "Enter a non-zero amount."; return; }
 				if (!f.reason || !f.reason.trim()) { this.schedFormMsg = "A reason is required."; return; }
 				this.schedBusy = true; this.schedFormMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.create_schedule",
 					args: {
 						schedule_type: f.schedule_type, trigger_date: f.trigger_date,
@@ -459,7 +513,7 @@ window.mount_vat_cockpit = function (el) {
 			},
 			computeSchedAmount() {
 				this.schedBusy = true; this.schedFormMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.compute_schedule_amount",
 					args: Object.assign({ schedule_type: this.schedForm.schedule_type }, this.calcForm),
 					callback: (r) => {
@@ -477,7 +531,7 @@ window.mount_vat_cockpit = function (el) {
 			loadPrepObligations() {
 				this.prepLoading = true;
 				this.prepMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_period_status",
 					callback: (r) => {
 						this.prepLoading = false;
@@ -523,7 +577,7 @@ window.mount_vat_cockpit = function (el) {
 				if (!this.selectedObl) return;
 				this.figLoading = true;
 				this.figMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_return_figures",
 					args: { from_date: this.selectedObl.start, to_date: this.selectedObl.end },
 					callback: (r) => {
@@ -545,7 +599,7 @@ window.mount_vat_cockpit = function (el) {
 				if (!f.amount || Number(f.amount) === 0) { this.adjMsg = "Enter a non-zero amount."; return; }
 				if (!f.reason || !f.reason.trim()) { this.adjMsg = "A reason is required (audit trail)."; return; }
 				this.adjBusy = true; this.adjMsg = ""; this.adjDone = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.create_adjustment",
 					args: {
 						posting_date: this.selectedObl.end, adjustment_type: f.adjustment_type,
@@ -566,7 +620,7 @@ window.mount_vat_cockpit = function (el) {
 			},
 			confirmAdj(name) {
 				this.adjBusy = true; this.adjDone = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.confirm_adjustment",
 					args: { name },
 					callback: () => { this.adjBusy = false; this.calculate(); },
@@ -575,7 +629,7 @@ window.mount_vat_cockpit = function (el) {
 			},
 			cancelAdj(name) {
 				this.adjBusy = true; this.adjDone = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.cancel_adjustment",
 					args: { name },
 					callback: () => { this.adjBusy = false; this.calculate(); },
@@ -589,7 +643,7 @@ window.mount_vat_cockpit = function (el) {
 				if (this.showCalcNotes) { this.showCalcNotes = false; return; }
 				if (!this.selectedObl) return;
 				this.calcBusy = true;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.calculation_notes",
 					args: { from_date: this.selectedObl.start, to_date: this.selectedObl.end },
 					callback: (r) => {
@@ -614,7 +668,7 @@ window.mount_vat_cockpit = function (el) {
 			validateFph() {
 				this.fphBusy = true;
 				this.fph = null;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.validate_fraud_headers",
 					callback: (r) => {
 						this.fphBusy = false;
@@ -630,7 +684,7 @@ window.mount_vat_cockpit = function (el) {
 				this.setLoading = true;
 				this.setMsg = "";
 				this.setErr = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_settings",
 					callback: (r) => {
 						this.setLoading = false;
@@ -682,7 +736,7 @@ window.mount_vat_cockpit = function (el) {
 				this.treatBusy = true;
 				this.setMsg = "";
 				this.setErr = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.save_vat_treatments",
 					args: { treatments: this.treatForm },
 					callback: (r) => {
@@ -709,7 +763,7 @@ window.mount_vat_cockpit = function (el) {
 					vat_type,
 					account: this.acctForm[vat_type],
 				}));
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.save_vat_accounts",
 					args: { accounts },
 					callback: (r) => {
@@ -732,7 +786,7 @@ window.mount_vat_cockpit = function (el) {
 				this.vatSetupBusy = true;
 				this.setMsg = "";
 				this.setErr = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.setup_vat_defaults",
 					callback: (r) => {
 						this.vatSetupBusy = false;
@@ -752,14 +806,14 @@ window.mount_vat_cockpit = function (el) {
 			},
 			calcPeAnnual() {
 				this.adjBusy = true; this.peResult = null;
-				frappe.call({ method: "zikpro_uk_vat.cockpit.pe_annual_adjustment",
+				this.call({ method: "zikpro_uk_vat.cockpit.pe_annual_adjustment",
 					args: { from_date: this.yearEndForm.pe_from, to_date: this.yearEndForm.pe_to },
 					callback: (r) => { this.peResult = r.message || null; },
 					always: () => { this.adjBusy = false; } });
 			},
 			previewCgs() {
 				this.cgsBusy = true; this.cgsResult = null;
-				frappe.call({ method: "zikpro_uk_vat.cockpit.cgs_preview",
+				this.call({ method: "zikpro_uk_vat.cockpit.cgs_preview",
 					args: { total_input_vat: this.yearEndForm.cgs_total, intervals: this.yearEndForm.cgs_intervals,
 						baseline_use_pct: this.yearEndForm.cgs_baseline, interval_use_pct: this.yearEndForm.cgs_interval_use },
 					callback: (r) => { this.cgsResult = r.message || null; },
@@ -769,7 +823,7 @@ window.mount_vat_cockpit = function (el) {
 				this.setBusy = true;
 				this.setMsg = "";
 				this.setErr = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.save_settings",
 					args: {
 						billing_contact: this.setForm.billing_contact,
@@ -808,13 +862,13 @@ window.mount_vat_cockpit = function (el) {
 				this.histMsg = "";
 				// Our local audit records (with the HMRC receipt) — pair them with the
 				// obligations so History shows both "HMRC's view" and "what we filed".
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_filed_returns",
 					callback: (r) => {
 						this.histFiled = r.message?.by_key || {};
 					},
 				});
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_obligations",
 					callback: (r) => {
 						this.histLoading = false;
@@ -839,7 +893,7 @@ window.mount_vat_cockpit = function (el) {
 				this.histViewing = key;
 				if (this.histReturns[key]) return; // cached
 				this.histBusy = key;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_return",
 					args: { period_key: key },
 					callback: (r) => {
@@ -858,7 +912,7 @@ window.mount_vat_cockpit = function (el) {
 				// irreversible submission. finalised:true is only sent once the
 				// filer explicitly proceeds past this declaration.
 				frappe.confirm(
-					__('<strong>UK HMRC Legal Declaration</strong><br><br>When you submit this VAT information, you are making a legal declaration that the information is true and complete. A false declaration can result in prosecution.<br><br>Would you like to proceed?'),
+					this.whoseReturn(this.selectedObl.start, this.selectedObl.end) + __('<strong>UK HMRC Legal Declaration</strong><br><br>When you submit this VAT information, you are making a legal declaration that the information is true and complete. A false declaration can result in prosecution.<br><br>Would you like to proceed?'),
 					() => this._doSubmitReturn()
 				);
 			},
@@ -868,7 +922,7 @@ window.mount_vat_cockpit = function (el) {
 				this.submitMsg = "";
 				this.submitWarning = "";
 				this.submitResult = null;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.submit_return",
 					args: {
 						period_key: this.selectedObl.periodKey,
@@ -897,7 +951,7 @@ window.mount_vat_cockpit = function (el) {
 			loadConnection() {
 				this.connLoading = true;
 				this.connMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_connection_status",
 					callback: (r) => {
 						this.conn = r.message || {};
@@ -911,7 +965,7 @@ window.mount_vat_cockpit = function (el) {
 			startConnect() {
 				this.connBusy = true;
 				this.connMsg = "";
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_authorize_url",
 					callback: (r) => {
 						this.connBusy = false;
@@ -932,7 +986,7 @@ window.mount_vat_cockpit = function (el) {
 				this.sandboxBusy = true;
 				this.sandboxMsg = "";
 				this.sandboxResult = null;
-				frappe.call({
+				this.call({
 					method: "zikpro_uk_vat.cockpit.get_sandbox_access",
 					callback: (r) => {
 						this.sandboxBusy = false;
@@ -962,7 +1016,16 @@ window.mount_vat_cockpit = function (el) {
 						</span>
 					</div>
 					<div class="vc-title">UK VAT <span class="vc-sub">Making Tax Digital</span></div>
+					<div class="vc-company" v-if="company">
+						<label for="vc-company" v-if="companies.length > 1">Company</label>
+						<select id="vc-company" v-if="companies.length > 1" :value="company" :disabled="filing"
+							@change="switchCompany($event.target.value)">
+							<option v-for="c in companies" :key="c.name" :value="c.name">{{ c.name }}{{ c.vrn ? ' (VAT ' + c.vrn + ')' : ' (no VAT number)' }}</option>
+						</select>
+						<span v-else>{{ company }}</span>
+					</div>
 				</div>
+				<div v-if="companyMsg" class="vc-note warn">{{ companyMsg }}</div>
 				<div class="vc-nav">
 					<button v-for="t in tabs" :key="t.key"
 						:class="['vc-tab', { active: active === t.key }]"
@@ -1845,5 +1908,6 @@ window.mount_vat_cockpit = function (el) {
 				</div>
 			</div>
 		`,
-	}).mount(el);
+	});
+	app.mount(el);
 };

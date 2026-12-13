@@ -5,11 +5,14 @@ OAuth code) so the cockpit can evolve without touching HMRC-facing logic. All
 methods here are read-only or build a redirect URL; none change what HMRC receives.
 """
 
+import functools
+import inspect
 import ipaddress
 import math
 import re
 import time
 import urllib.parse
+from contextlib import contextmanager
 from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
@@ -203,7 +206,7 @@ ITEM_TAX_TEMPLATE = "Item Tax Template"
 UK_MTD_VAT_RETURN = "UK MTD VAT Return"
 VAT_ADJUSTMENT = "VAT Adjustment"
 AWAITING_APPROVAL = "Awaiting Approval"
-_MSG_NO_SETTINGS = "No VAT Settings found for the default company."
+_MSG_NO_SETTINGS = "This company has no VAT Settings yet. Open Settings and press Save."
 # The VAT treatments a line can carry (kept in sync with the MTD VAT Treatment
 # DocType's vat_treatment Select). Zero/Exempt/Outside-scope all carry 0% VAT —
 # only the treatment distinguishes them for Box 6/7.
@@ -256,6 +259,93 @@ def _require(ptype="read"):
 		frappe.throw(
 			frappe._("You are not permitted to access UK VAT."), frappe.PermissionError
 		)
+
+
+# ---- which company ---------------------------------------------------------
+# Every company files its own return. The page names the company on each call, _for_company checks
+# the user may see it, and everything below reads it from _company(). Nothing else may read the
+# default company: a helper that did would put one company's figures on another company's return.
+
+def _may_use(company):
+	"""True if this user may see this company's VAT: the VAT Settings permission, including any
+	User Permission that limits the user to certain companies."""
+	if not company or not frappe.db.exists("Company", company):
+		return False
+	doc = frappe.db.get_value(VAT_SETTINGS, {"company": company}, "name")
+	if not doc:  # not set up yet: ask about the settings it would have
+		doc = frappe.new_doc(VAT_SETTINGS)
+		doc.company = company
+	return bool(frappe.has_permission(VAT_SETTINGS, "read", doc=doc))
+
+
+def _vat_companies():
+	"""The companies this user can choose: the default one first, then each that is in the UK, has
+	a VAT number or is already set up here."""
+	default = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	set_up = set(frappe.get_all(VAT_SETTINGS, pluck="company"))
+	rows = frappe.get_all(
+		"Company", fields=["name", "country", "uk_vat_registration_number as vrn"], order_by="name"
+	)
+	rows = [
+		r for r in rows
+		if (r.name == default or r.vrn or r.country == "United Kingdom" or r.name in set_up)
+		and _may_use(r.name)
+	]
+	return sorted(rows, key=lambda r: r.name != default)
+
+
+def _company():
+	"""The company this request is about. With none named, the site's default company, or the first
+	one the user may see when they may not see that one."""
+	chosen = frappe.flags.get("uk_vat_company")
+	if chosen:
+		return chosen
+	default = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	if not default or _may_use(default):
+		return default
+	return next((r.name for r in _vat_companies()), None)
+
+
+@contextmanager
+def working_on(company):
+	"""Everything inside is about `company`. It does not check the user: for code that already has
+	a document (a posted invoice, a stored return) and must use that document's company."""
+	before = frappe.flags.get("uk_vat_company")
+	frappe.flags.uk_vat_company = company or before
+	try:
+		yield
+	finally:
+		frappe.flags.uk_vat_company = before
+
+
+def _for_company(fn):
+	"""Give a whitelisted method a `company` argument, refused when the user may not see it."""
+	signature = inspect.signature(fn)
+
+	@functools.wraps(fn)
+	def run(*args, company=None, **kwargs):
+		if company and not _may_use(company):
+			frappe.throw(
+				frappe._("You do not have access to the VAT of company {0}.").format(company),
+				frappe.PermissionError,
+			)
+		with working_on(company):
+			return fn(*args, **kwargs)
+
+	# Frappe passes only the arguments it finds in the signature.
+	run.__signature__ = signature.replace(parameters=[
+		*signature.parameters.values(),
+		inspect.Parameter("company", inspect.Parameter.KEYWORD_ONLY, default=None),
+	])
+	return run
+
+
+@frappe.whitelist()
+@_for_company
+def get_companies():
+	"""The companies this user can work on, and the one the page should open with."""
+	_require()
+	return {"companies": _vat_companies(), "current": _company()}
 
 
 PREPARER_ROLE = "UK VAT Preparer"
@@ -364,7 +454,7 @@ def _connection(company=None):
 	from what actually exists (client credentials + access token presence). Do not
 	query a `status` field here — it does not exist and would raise Unknown column.
 	"""
-	company = company or frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = company or _company()
 	vrn = settings_name = redirect_url = authorised_vrn = None
 	client_configured = has_token = False
 	if company:
@@ -415,6 +505,7 @@ def _connection(company=None):
 
 
 @frappe.whitelist()
+@_for_company
 def get_dashboard_data():
 	"""Connection status + company/VRN for the cockpit Dashboard.
 
@@ -462,6 +553,7 @@ def _orphaned_pro_schedules():
 		filters={
 			"docstatus": 1,
 			"status": "Pending",
+			"company": _company(),
 			"schedule_type": ["in", ["Capital Goods Scheme", "Partial Exemption Annual"]],
 		},
 		fields=["name", "schedule_type", "trigger_date", "notice_ref"],
@@ -535,6 +627,7 @@ def _readiness(c):
 
 
 @frappe.whitelist()
+@_for_company
 def get_connection_status():
 	"""Richer connection detail for the Connect screen (read-only, truthful).
 
@@ -603,7 +696,7 @@ def _current_vat_year():
 
 def _scheme(settings_name=None):
 	settings_name = settings_name or frappe.db.get_value(
-		VAT_SETTINGS, {"company": frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")}, "name"
+		VAT_SETTINGS, {"company": _company()}, "name"
 	)
 	if not settings_name:
 		return ACCRUAL
@@ -611,6 +704,7 @@ def _scheme(settings_name=None):
 
 
 @frappe.whitelist()
+@_for_company
 def get_settings():
 	"""VAT settings for the in-cockpit Settings screen (no desk form needed)."""
 	_require()
@@ -933,6 +1027,7 @@ def _apply_flat_rate_pct(doc, flat_rate_percentage, changed):
 
 
 @frappe.whitelist()
+@_for_company
 def save_settings(
 	billing_contact=None, vat_accounting_scheme=None, client_id=None, redirect_url=None,
 	client_secret=None, flat_rate_percentage=None, broker_signup_token=None
@@ -1121,6 +1216,7 @@ def _broker_call(broker_url, endpoint, payload):
 
 
 @frappe.whitelist()
+@_for_company
 def get_sandbox_access():
 	"""Self-serve SANDBOX onboarding (#4/G1) — the tenant side of the broker's create_sandbox_tenant.
 
@@ -1175,6 +1271,7 @@ def get_sandbox_access():
 
 
 @frappe.whitelist()
+@_for_company
 def get_authorize_url():
 	"""Build the HMRC **sandbox** OAuth authorize URL for the Connect button.
 
@@ -1185,7 +1282,7 @@ def get_authorize_url():
 	_require("write")
 	c = _connection()
 	if not c["settings"]:
-		return {"ok": False, "message": "No VAT Settings found for the default company. Create it first."}
+		return {"ok": False, "message": _MSG_NO_SETTINGS}
 
 	# Marketplace one-click: if we have no HMRC creds of our own and aren't a tenant yet,
 	# self-register with the product broker so the very first Connect just works.
@@ -1584,6 +1681,7 @@ def _sandbox_post(settings_name, endpoint, json_data):
 
 
 @frappe.whitelist()
+@_for_company
 def get_obligations(status=None):
 	"""Real HMRC VAT obligations for the connected VRN (Dashboard 'where you stand').
 
@@ -1699,6 +1797,7 @@ def _dated_list(endpoint_suffix, list_key, log_label):
 
 
 @frappe.whitelist()
+@_for_company
 def submit_return(period_key, from_date, to_date, finalised=False):
 	"""Submit a VAT return for an obligation period to the HMRC sandbox.
 
@@ -1950,6 +2049,7 @@ def _apply_receipt(doc, receipt):
 
 
 @frappe.whitelist()
+@_for_company
 def prepare_return(period_key, from_date, to_date):
 	"""PREPARER step (SEC-11): build/refresh a DRAFT return awaiting approval.
 
@@ -1977,7 +2077,7 @@ def prepare_return(period_key, from_date, to_date):
 			+ " ".join(fig.get("warnings", [])),
 		}
 	b = fig["boxes"]
-	draft_name = frappe.db.get_value(UK_MTD_VAT_RETURN, {"reference_key": period_key, "docstatus": 0}, "name")
+	draft_name = frappe.db.get_value(UK_MTD_VAT_RETURN, {"company": c["company"], "reference_key": period_key, "docstatus": 0}, "name")
 	doc = frappe.get_doc(UK_MTD_VAT_RETURN, draft_name) if draft_name else frappe.new_doc(UK_MTD_VAT_RETURN)
 	doc.flags.written_by_cockpit = True
 	doc.company = c["company"]
@@ -1999,13 +2099,14 @@ def prepare_return(period_key, from_date, to_date):
 
 
 @frappe.whitelist()
+@_for_company
 def list_pending_approvals():
 	"""APPROVER view: draft returns awaiting approval, with who prepared each."""
 	_require("read")
 	_require_role(APPROVER_ROLE, "review VAT returns for approval")
 	rows = frappe.get_all(
 		UK_MTD_VAT_RETURN,
-		filters={"docstatus": 0, "approval_status": AWAITING_APPROVAL},
+		filters={"docstatus": 0, "approval_status": AWAITING_APPROVAL, "company": _company()},
 		fields=[
 			"name", "reference_key", "period_start_date", "period_end_date",
 			"prepared_by", "prepared_on", "sales_vat_due_box1", "total_vat_due_box3",
@@ -2106,6 +2207,17 @@ def approve_and_submit(return_name, finalised=False):
 			),
 			frappe.PermissionError,
 		)
+	if not _may_use(doc.company):
+		frappe.throw(
+			frappe._("You do not have access to the VAT of company {0}.").format(doc.company),
+			frappe.PermissionError,
+		)
+	with working_on(doc.company):  # the return's own company, whatever the page was showing
+		return _file_approved(doc)
+
+
+def _file_approved(doc):
+	"""File a return whose approver has passed every check in approve_and_submit."""
 	c = _connection()
 	if not c["connected"]:
 		return {"ok": False, "message": _MSG_NOT_CONNECTED}
@@ -2145,7 +2257,7 @@ def approve_and_submit(return_name, finalised=False):
 		frappe.db.commit()
 	except Exception as e:
 		frappe.log_error(
-			f"[cockpit] filed at HMRC but finalising draft failed for {return_name}: {e}",
+			f"[cockpit] filed at HMRC but finalising draft failed for {doc.name}: {e}",
 			_LOG_DASHBOARD,
 		)
 	return {"ok": True, "receipt": receipt, "boxes": b, "record": doc.name,
@@ -2153,6 +2265,7 @@ def approve_and_submit(return_name, finalised=False):
 
 
 @frappe.whitelist()
+@_for_company
 def validate_fraud_headers():
 	"""Ask HMRC's Test Fraud Prevention Headers API to VALIDATE the FPH we send.
 
@@ -2166,7 +2279,7 @@ def validate_fraud_headers():
 	_require()
 	c = _connection()
 	if not c["settings"]:
-		return {"ok": False, "message": "No VAT Settings found for the default company."}
+		return {"ok": False, "message": _MSG_NO_SETTINGS}
 
 	# application-restricted endpoint → app token. Broker mode: minted by the broker (the tenant
 	# holds no secret); direct mode: from the site's own creds. Same helper the A2 gate uses.
@@ -2209,6 +2322,7 @@ def validate_fraud_headers():
 
 
 @frappe.whitelist()
+@_for_company
 def get_penalties():
 	"""HMRC points-based penalty position (late submission + late payment).
 
@@ -2270,6 +2384,7 @@ def _parse_penalties(d):
 
 
 @frappe.whitelist()
+@_for_company
 def get_filed_returns():
 	"""Local audit trail — the UK MTD VAT Return records we filed and HMRC accepted.
 
@@ -2279,7 +2394,7 @@ def get_filed_returns():
 	"""
 	_require()
 	c = _connection()
-	filters = {"docstatus": 1}
+	filters = {"docstatus": 1, "company": c["company"]}
 	if c["vrn"]:
 		filters["vrn"] = c["vrn"]
 	rows = frappe.get_all(
@@ -2309,6 +2424,7 @@ def get_filed_returns():
 
 
 @frappe.whitelist()
+@_for_company
 def get_return(period_key):
 	"""View a previously submitted return from HMRC (View Return endpoint).
 
@@ -2423,7 +2539,7 @@ def _apply_adjustments(boxes, from_date, to_date):
 	"""
 	if not frappe.db.exists("DocType", VAT_ADJUSTMENT):
 		return boxes, []
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	filters = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]]}
 	if company:
 		filters["company"] = company
@@ -2469,7 +2585,7 @@ def _double_count_warnings(from_date, to_date):
 	"""
 	if not frappe.db.exists("DocType", VAT_ADJUSTMENT):
 		return []
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	filters = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]], "origin_name": ["is", "set"]}
 	if company:
 		filters["company"] = company
@@ -2631,6 +2747,7 @@ def _resolve_or_create_vat_account(company, abbr, base_name, root_type, groups):
 
 
 @frappe.whitelist()
+@_for_company
 def setup_default_vat_accounts():
 	"""Create/point the two default VAT accounts and map them in VAT Settings.
 
@@ -2704,6 +2821,7 @@ def _ensure_item_tax_template(side, treatment, rate, account, company):
 
 
 @frappe.whitelist()
+@_for_company
 def setup_default_vat_templates():
 	"""Create the UK VAT Item Tax Templates and classify each one.
 
@@ -2752,6 +2870,7 @@ def setup_default_vat_templates():
 
 
 @frappe.whitelist()
+@_for_company
 def setup_vat_defaults():
 	"""One-click: VAT accounts, then the Item Tax Templates + their treatments."""
 	_require("write")
@@ -2769,6 +2888,7 @@ def setup_vat_defaults():
 
 
 @frappe.whitelist()
+@_for_company
 def save_vat_accounts(accounts):
 	"""Manually set the Output/Input VAT account mapping from the cockpit.
 
@@ -2828,6 +2948,7 @@ def _validate_treatment_row(t):
 
 
 @frappe.whitelist()
+@_for_company
 def save_vat_treatments(treatments):
 	"""Manually set the Item Tax Template → VAT treatment mapping from the cockpit.
 
@@ -2862,6 +2983,7 @@ def save_vat_treatments(treatments):
 
 
 @frappe.whitelist()
+@_for_company
 def get_vat_accounts():
 	"""The configured VAT account mapping (for the cockpit Settings screen)."""
 	_require()
@@ -2981,6 +3103,7 @@ def _flat_rate_figures(from_date, to_date):
 
 
 @frappe.whitelist()
+@_for_company
 def get_return_figures(from_date, to_date):
 	"""Correct 9-box figures for a period — respects the VAT accounting scheme.
 
@@ -3068,7 +3191,7 @@ def _reconciliation_warning(boxes, basis, from_date, to_date):
 	account-mapping warning already covers that)."""
 	if not (vat_accounts(OUTPUT_VAT) or vat_accounts(INPUT_VAT)):
 		return []
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	if not company:
 		return []
 	rows, reconciled, _note, _combined = _reconcile_rows(boxes, basis, from_date, to_date, company)
@@ -3084,13 +3207,14 @@ def _reconciliation_warning(boxes, basis, from_date, to_date):
 
 
 @frappe.whitelist()
+@_for_company
 def reconcile_period(from_date, to_date):
 	"""A2-3: reconcile the return's Box 1/4 against the VAT actually posted to the
 	mapped VAT accounts in the GL. A non-zero diff flags VAT posted outside the return
 	engine (manual journals, mis-mapped accounts). On the cash basis a difference equal
 	to the VAT on unpaid invoices is EXPECTED (return = payments, GL = invoices)."""
 	_require()
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	fig = get_return_figures(from_date, to_date)
 	rows, reconciled, note, combined = _reconcile_rows(
 		fig.get("boxes", {}), fig.get("basis"), from_date, to_date, company
@@ -3117,7 +3241,7 @@ def adjustment_options():
 def _adjustments_in_period(from_date, to_date, docstatus):
 	if not frappe.db.exists("DocType", VAT_ADJUSTMENT):
 		return []
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	filters = {"docstatus": docstatus, "posting_date": ["between", [from_date, to_date]]}
 	if company:
 		filters["company"] = company
@@ -3129,6 +3253,7 @@ def _adjustments_in_period(from_date, to_date, docstatus):
 
 
 @frappe.whitelist()
+@_for_company
 def list_adjustments(from_date, to_date):
 	"""Submitted VAT Adjustments landing in the period (shown under the 9 boxes)."""
 	_require()
@@ -3238,12 +3363,13 @@ def _validate_adjustment(company, adjustment_type, vat_box, amount, reason):
 
 
 @frappe.whitelist()
+@_for_company
 def create_adjustment(posting_date, adjustment_type, vat_box, amount, reason,
                       notice_ref=None, origin_period=None):
 	"""Create + submit a VAT Adjustment from the cockpit (e.g. from a 'Check before
 	filing' warning). It folds into the period's figures immediately."""
 	_require("write")
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	amount, err = _validate_adjustment(company, adjustment_type, vat_box, amount, reason)
 	if err:
 		return err
@@ -3275,10 +3401,11 @@ VAT_ADJUSTMENT_SCHEDULE = "VAT Adjustment Schedule"
 
 
 @frappe.whitelist()
+@_for_company
 def list_schedules():
 	"""Forward VAT-adjustment schedules (bad-debt / CGS / PE-annual) for the cockpit."""
 	_require()
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	filters = {"docstatus": ["<", 2]}
 	if company:
 		filters["company"] = company
@@ -3295,12 +3422,13 @@ def list_schedules():
 
 
 @frappe.whitelist()
+@_for_company
 def run_schedule_generation():
 	"""Materialise every due schedule into a VAT Adjustment now (same as the daily
 	scheduler). Lets a preparer pull forward due adjustments on demand."""
 	_require("write")
 	from zikpro_uk_vat import vat_adjustment_schedule
-	counts = vat_adjustment_schedule.generate_due_adjustments()
+	counts = vat_adjustment_schedule.generate_due_adjustments(company=_company())
 	msg = f"{counts['generated']} adjustment(s) generated"
 	if counts.get("not_eligible"):
 		msg += f", {counts['not_eligible']} no longer eligible"
@@ -3327,13 +3455,14 @@ def schedule_options():
 
 
 @frappe.whitelist()
+@_for_company
 def create_schedule(schedule_type, trigger_date, vat_box, amount, reason,
                     reference_doctype=None, reference_name=None, notice_ref=None):
 	"""Create + submit a forward VAT Adjustment Schedule from the cockpit. It is
 	materialised into a VAT Adjustment on/after its trigger date (daily, or via
 	'Generate due adjustments')."""
 	_require("write")
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	if not company:
 		return {"ok": False, "message": "Set a default company in Global Defaults first."}
 	if schedule_type not in _SCHEDULE_TYPES:
@@ -3405,7 +3534,7 @@ def _treatment_breakdown(from_date, to_date):
 	tmap = {t.item_tax_template: t.vat_treatment for t in vat_treatments()}
 	if not tmap:
 		return []
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	agg = {}
 	for parent_dt, side in ((SALES_INVOICE, "sales"), (PURCHASE_INVOICE, "purchase")):
 		inv_filter = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]]}
@@ -3487,6 +3616,7 @@ def _period_vat_account(from_date, to_date, company):
 
 
 @frappe.whitelist()
+@_for_company
 def calculation_notes(from_date, to_date):
 	"""The 'Calculation Notes' one-pager an account manager reviews before filing —
 	the human face of the Notice 700/22 VAT account. Assembles identity, the 9 boxes
@@ -3649,7 +3779,7 @@ def _reverse_charge_notional(purchase_invoice_names):
 
 def _accrual_figures(from_date, to_date):
 	"""Invoice-basis: boxes from invoices (incl. credit notes) with tax point in period."""
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	base = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]]}
 	if company:
 		base["company"] = company
@@ -3761,6 +3891,7 @@ def _pe_annual_from_figures(box6, box4, exempt_net, months):
 
 
 @frappe.whitelist()
+@_for_company
 def pe_annual_adjustment(from_date, to_date):
 	"""Compute the standard-method Partial Exemption annual adjustment for a VAT year."""
 	_require()
@@ -3780,8 +3911,14 @@ def create_cgs_schedule(company, total_input_vat, intervals, acquisition_date, b
 						reference_doctype=None, reference_name=None):
 	"""Pro (Capital Goods Scheme 5/10-interval schedule, Notice 706/2)."""
 	_require("write")
-	return _pro("create_cgs_schedule", _upsell("Capital Goods Scheme"), company, total_input_vat,
-				intervals, acquisition_date, baseline_use_pct, reference_doctype, reference_name)
+	if not _may_use(company):
+		frappe.throw(
+			frappe._("You do not have access to the VAT of company {0}.").format(company),
+			frappe.PermissionError,
+		)
+	with working_on(company):
+		return _pro("create_cgs_schedule", _upsell("Capital Goods Scheme"), company, total_input_vat,
+					intervals, acquisition_date, baseline_use_pct, reference_doctype, reference_name)
 
 
 def _null_classification_warning(sales_invoice_names):
@@ -3999,7 +4136,7 @@ def _cash_basis_figures(from_date, to_date):
 	partial payments and credit notes are handled proportionally. Invoices flagged
 	under Notice 731 §6 are instead accounted on the invoice date (_cash_excluded_side).
 	"""
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	sales = _cash_load_side(SALES_INVOICE, "Receive", from_date, to_date, company)
 	sales += _cash_excluded_side(SALES_INVOICE, from_date, to_date, company)
 	purchases = _cash_load_side(PURCHASE_INVOICE, "Pay", from_date, to_date, company)
@@ -4036,6 +4173,7 @@ def _cash_basis_figures(from_date, to_date):
 
 
 @frappe.whitelist()
+@_for_company
 def get_vat_transactions(from_date=None, to_date=None):
 	"""VAT-relevant transactions (sales + purchase invoices) for the Reports screen.
 
@@ -4049,7 +4187,7 @@ def get_vat_transactions(from_date=None, to_date=None):
 	_require()
 	from frappe.utils import add_to_date, nowdate
 
-	company = frappe.db.get_single_value(GLOBAL_DEFAULTS, "default_company")
+	company = _company()
 	to_date = to_date or nowdate()
 	from_date = from_date or add_to_date(to_date, months=-12)
 
@@ -4097,6 +4235,7 @@ def get_vat_transactions(from_date=None, to_date=None):
 
 
 @frappe.whitelist()
+@_for_company
 def get_liabilities():
 	"""Real outstanding/settled VAT liabilities for the connected VRN."""
 	_require()
@@ -4129,6 +4268,7 @@ def _period_status_row(o, by_period, today):
 
 
 @frappe.whitelist()
+@_for_company
 def get_period_status():
 	"""Filing AND payment status per VAT period — these are two separate duties.
 
@@ -4173,6 +4313,7 @@ def get_period_status():
 
 
 @frappe.whitelist()
+@_for_company
 def get_payments():
 	"""Real VAT payments HMRC has received for the connected VRN."""
 	_require()

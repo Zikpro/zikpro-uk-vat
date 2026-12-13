@@ -79,6 +79,14 @@ def _ensure_base_fixtures():
         if not frappe.db.exists("Party Type", party):
             frappe.get_doc({"doctype": "Party Type", "party_type": party,
                             "account_type": account_type}).insert(ignore_permissions=True)
+    # A headless v15 site has no Item Group at all, so no test Item could be created.
+    if not frappe.db.exists("Item Group", {"is_group": 0}):
+        root = frappe.db.get_value("Item Group", {"is_group": 1}, "name")
+        if not root:
+            root = frappe.get_doc({"doctype": "Item Group", "item_group_name": "All Item Groups",
+                                   "is_group": 1}).insert(ignore_permissions=True).name
+        frappe.get_doc({"doctype": "Item Group", "item_group_name": "Services", "is_group": 0,
+                        "parent_item_group": root}).insert(ignore_permissions=True)
     frappe.db.commit()
 
 

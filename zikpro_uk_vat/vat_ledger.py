@@ -6,8 +6,9 @@ editable child table). Events written here:
 
   Accrued  — Sales/Purchase Invoice on_submit: the VAT the invoice RECORDS
              (accrual view), VAT-only + outside-scope net excluded.
-  Realised — Payment Entry allocation on_submit, CASH basis only: the paid
-             fraction of an allocated invoice's VAT/net (cash view).
+  Realised — CASH basis only: the paid share of an invoice's VAT/net (cash view), from a
+             Payment Entry, a Journal Entry that moves a bank or cash account, or the
+             invoice itself (a till sale, a bill entered as paid).
 
 Cancel/amend of a source clears its events (flags.ignore_immutable) so they are
 re-derived, never silently doubled. Correcting an amount is a NEW entry, never an
@@ -67,6 +68,13 @@ def record_invoice_accrual(doc, method=None):
 		doc, event_type="Accrued", basis="Accrual", vat_box=_vat_box(doc.doctype),
 		net=net, vat=vat, tax_point=doc.get("posting_date"),
 	)
+	share = c.share_paid_on_invoice(doc, doc.doctype)
+	if share and _scheme_of(doc.company) == c.CASH:
+		_clear_realised_for_payment(doc.name)
+		_write(
+			doc, event_type="Realised", basis="Cash", vat_box=_vat_box(doc.doctype),
+			net=net * share, vat=vat * share, tax_point=doc.get("posting_date"), origin_ref=doc.name,
+		)
 	_refresh_status(doc.doctype, doc.name)
 
 
@@ -110,23 +118,77 @@ def record_return_filed(return_doc, from_date, to_date):
 		d.flags.ignore_immutable = True
 		d.delete(ignore_permissions=True)
 	touched = []
+	cash = _scheme_of(company) == c.CASH
+	rows = _cash_rows(company, from_date, to_date) if cash else _invoice_rows(company, from_date, to_date)
+	for dt, name, vat, net, tax_point in rows:
+		if not vat and not net:
+			continue
+		_write(
+			return_doc, event_type="Filed", basis="Cash" if cash else "Accrual", vat_box=_vat_box(dt),
+			net=net, vat=vat, tax_point=tax_point, period_key=period_key,
+			vat_return=return_doc.name, source_dt=dt, source_dn=name,
+		)
+		touched.append((dt, name))
+	for dt, name in touched:
+		_refresh_status(dt, name)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- reachable from a scheduled job (no request auto-commit); persists the VAT ledger write
+
+
+def _invoice_rows(company, from_date, to_date):
+	"""(doctype, name, vat, net, date) of every invoice dated in the period."""
 	for dt in (c.SALES_INVOICE, c.PURCHASE_INVOICE):
 		filters = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]]}
 		if company:
 			filters["company"] = company
-		for inv in frappe.get_all(dt, filters=filters, fields=["name", "posting_date"]):
-			vat, net = _invoice_vat_net(frappe.get_doc(dt, inv.name))
-			if not vat and not net:
-				continue
-			_write(
-				return_doc, event_type="Filed", basis="Accrual", vat_box=_vat_box(dt),
-				net=net, vat=vat, tax_point=inv.posting_date, period_key=period_key,
-				vat_return=return_doc.name, source_dt=dt, source_dn=inv.name,
-			)
-			touched.append((dt, inv.name))
+		invoices = {i.name: i for i in frappe.get_all(dt, filters=filters, fields=["name", "posting_date", "base_net_total"])}
+		for name, (vat, net) in _vat_net(dt, company, {n: i.base_net_total for n, i in invoices.items()}).items():
+			yield dt, name, vat, net, invoices[name].posting_date
+
+
+def _cash_rows(company, from_date, to_date):
+	"""The same for a cash-accounting return: what was PAID in the period, as the boxes count it."""
+	with c.working_on(company):
+		fig = c._cash_basis_figures(from_date, to_date)
+	paid = {}
+	for row in fig["sales"] + fig["purchases"]:
+		vat, net, _ = paid.get((row["doctype"], row["name"]), (0, 0, None))
+		paid[(row["doctype"], row["name"])] = (vat + row["vat"], net + row["net"], row["date"])
+	for (dt, name), (vat, net, date) in paid.items():
+		yield dt, name, vat, net, date
+
+
+def record_journal_realisation(doc, method=None):
+	"""Journal Entry on_submit -> Realised entries (CASH basis only) for invoices it paid from a bank
+	or cash account. Idempotent for this journal."""
+	if not any(r.get("reference_type") in (c.SALES_INVOICE, c.PURCHASE_INVOICE) for r in doc.get("accounts") or []):
+		return
+	if _scheme_of(doc.company) != c.CASH:
+		return
+	_clear_realised_for_payment(doc.name)
+	touched = set()
+	for dt in (c.SALES_INVOICE, c.PURCHASE_INVOICE):
+		for row in c.journal_settlements(dt, journal=doc.name):
+			if row.money:
+				_write_realised(doc, dt, row.invoice, row.amount)
+				touched.add((dt, row.invoice))
 	for dt, name in touched:
 		_refresh_status(dt, name)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- reachable from a scheduled job (no request auto-commit); persists the VAT ledger write
+
+
+def _write_realised(doc, inv_dt, inv_name, amount):
+	"""The share of an invoice that `doc` paid. The event is INVOICE-centric: its source is the invoice
+	(so the invoice's status and VAT Activity panel see it), and origin_ref records the payment (used
+	to clear it on cancel). Dates come from the payment."""
+	inv = frappe.get_doc(inv_dt, inv_name)
+	share = c.invoice_share(inv, amount)
+	vat, net = _invoice_vat_net(inv) if share else (0, 0)
+	if not vat and not net:
+		return
+	_write(
+		doc, event_type="Realised", basis="Cash", vat_box=_vat_box(inv_dt),
+		net=net * share, vat=vat * share, tax_point=doc.get("posting_date"),
+		origin_ref=doc.name, source_dt=inv_dt, source_dn=inv_name,
+	)
 
 
 def record_payment_realisation(doc, method=None):
@@ -140,23 +202,8 @@ def record_payment_realisation(doc, method=None):
 		inv_dt = ref.get("reference_doctype")
 		if inv_dt not in (c.SALES_INVOICE, c.PURCHASE_INVOICE) or not ref.get("reference_name"):
 			continue
-		inv = frappe.get_doc(inv_dt, ref.reference_name)
-		frac = c.invoice_share(inv, ref.get("allocated_amount"))
-		if not frac:
-			continue
-		vat, net = _invoice_vat_net(inv)
-		if not vat and not net:
-			continue
-		# The Realised event is INVOICE-centric: its source is the invoice (so the
-		# invoice's status rollup + VAT Activity panel can see its own realisation),
-		# and origin_ref records the Payment Entry that realised it (used to clear on
-		# payment cancel). posting/tax_point come from the payment (the realisation).
-		_write(
-			doc, event_type="Realised", basis="Cash", vat_box=_vat_box(inv_dt),
-			net=net * frac, vat=vat * frac, tax_point=doc.get("posting_date"),
-			origin_ref=doc.name, source_dt=inv_dt, source_dn=inv.name,
-		)
-		touched.add((inv_dt, inv.name))
+		_write_realised(doc, inv_dt, ref.reference_name, ref.get("allocated_amount"))
+		touched.add((inv_dt, ref.reference_name))
 	for dt, name in touched:
 		_refresh_status(dt, name)
 
@@ -188,7 +235,11 @@ def remake_entries(company):
 		for payment in set(frappe.get_all(
 			LEDGER, filters={"company": company, "event_type": "Realised", "source_name": ["in", corrected]}, pluck="origin_ref"
 		)):
-			record_payment_realisation(frappe.get_doc("Payment Entry", payment))
+			if frappe.db.exists("Payment Entry", payment):
+				record_payment_realisation(frappe.get_doc("Payment Entry", payment))
+			elif frappe.db.exists("Journal Entry", payment):
+				record_journal_realisation(frappe.get_doc("Journal Entry", payment))
+			# otherwise it was paid on the invoice itself, which record_invoice_accrual has just written
 	return len(corrected)
 
 
@@ -202,7 +253,7 @@ def remake_all_entries():
 def clear_source_entries(doc, method=None):
 	"""On cancel/amend of any source doc, drop its ledger events so they can be
 	re-derived (never silently doubled). For a cancelled Payment Entry this also
-	drops the invoice-centric Realised rows that reference it via origin_ref, and
+	drops the invoice-centric Realised rows that reference it via origin_ref (a Journal Entry too), and
 	refreshes the status of the invoices they were realising."""
 	if not frappe.db.exists("DocType", LEDGER):
 		return
@@ -218,7 +269,7 @@ def clear_source_entries(doc, method=None):
 	_clear(doc.doctype, doc.name)
 	# a cancelled payment: its Realised rows live under the INVOICE (source) and point
 	# back to the payment via origin_ref — clear those and refresh those invoices.
-	if doc.doctype == "Payment Entry":
+	if doc.doctype in ("Payment Entry", "Journal Entry"):
 		for r in frappe.get_all(
 			LEDGER,
 			filters={"event_type": "Realised", "origin_ref": doc.name},

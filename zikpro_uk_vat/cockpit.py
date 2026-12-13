@@ -605,7 +605,7 @@ def _readiness(c):
 		rows.append({"key": "host", "label": "Public HTTPS host", "status": "ok", "detail": ""})
 	elif is_prod:
 		rows.append({"key": "host", "label": "Not a public host", "status": "bad",
-					 "detail": "Production filing needs a public HTTPS site so fraud-prevention headers carry a real IP. Host on Frappe Cloud."})
+					 "detail": "Production filing needs a public HTTPS site so fraud-prevention headers carry a real IP. On your own server, see docs/SELF_HOSTING.md in the app."})
 	else:
 		rows.append({"key": "host", "label": "Local host (sandbox only)", "status": "warn",
 					 "detail": "Fine for sandbox. Production needs a public HTTPS host for accurate fraud-prevention headers."})

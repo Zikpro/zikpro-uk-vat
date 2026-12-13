@@ -169,6 +169,14 @@ def prove_each_company_has_its_own_return():
 		res["adjustment_belongs_to_the_chosen_company"] = (
 			frappe.db.get_value(cockpit.VAT_ADJUSTMENT, made, "company") == SECOND
 			and (figures(first)["box4"], figures(SECOND)["box4"]) == (start[0], start[1] + 10))
+		# submitted from its own form, where no company has been chosen, and the default one is on Cash
+		scheme = frappe.db.get_value(cockpit.VAT_SETTINGS, {"company": first}, "vat_accounting_scheme")
+		frappe.db.set_value(cockpit.VAT_SETTINGS, {"company": first}, "vat_accounting_scheme", cockpit.CASH)
+		from zikpro_uk_vat import vat_ledger
+		vat_ledger.record_adjustment(frappe.get_doc(cockpit.VAT_ADJUSTMENT, made))
+		frappe.db.set_value(cockpit.VAT_SETTINGS, {"company": first}, "vat_accounting_scheme", scheme)
+		res["adjustment_entry_has_its_companys_basis"] = frappe.db.get_value(
+			"VAT Ledger Entry", {"source_name": made}, "basis") == "Accrual"
 		due = {c: cockpit.create_schedule(cockpit.CAPITAL_GOODS_SCHEME, DAY, "Box 4", 5, TAG, company=c)["name"]
 			   for c in (first, SECOND)}
 		cockpit.run_schedule_generation(company=SECOND)

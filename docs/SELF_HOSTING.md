@@ -2,13 +2,14 @@
 
 For administrators who run their own Frappe and ERPNext. On Frappe Cloud none of this is needed.
 
-**Sandbox testing works on any site, including a local one.** The points below matter for live
-filing. A live filing also needs a production token from ZikPro: ask at info@zikpro.com before you
-plan around it.
+**You can file live from your own server, on the same terms as Frappe Cloud.** Live filing needs a
+production token from ZikPro: ask at info@zikpro.com before you plan around it. Sandbox testing works
+on any site, including a local one, and its token is automatic. The points below matter for live filing.
 
 ## What you need
 - Frappe and ERPNext, version 15 or 16, with the scheduler running.
-- A public web address with HTTPS (not `localhost`, a `.local` name or an internal address).
+- A public web address with HTTPS (not `localhost`, a `.local` name or an internal address), which
+  users reach directly or through your own proxy.
 - A Government Gateway login enrolled for Making Tax Digital for VAT, for each VAT registration.
 
 ## Install
@@ -32,15 +33,42 @@ and `bench build --app zikpro_uk_vat`.
 | `oauth.ziktax.com` | ZikPro's broker, sandbox |
 | `api.ipify.org`, `checkip.amazonaws.com`, `icanhazip.com`, `ident.me` | finding the server's own public IP address, which HMRC asks for (the first one that answers is used) |
 
-## Pass on each user's real IP address
-HMRC requires the public IP address of the person filing. The app reads it from `X-Forwarded-For`.
+## Proxies and network: what HMRC must be told
+The law requires every filing to describe the user's connection to your server: their public IP
+address and port, your server's public address, and each hop between them. On your own server, your
+proxy decides whether those are right.
 
-- **Only Bench's own Nginx in front:** nothing to do. Bench sets the header.
-- **Another proxy in front of it** (Cloudflare, a load balancer, a reverse proxy): Bench's Nginx
-  replaces the header with that proxy's address, so HMRC would be told the wrong one. Set up Nginx's
-  `real_ip` module (`set_real_ip_from`, `real_ip_header`) for your proxy's addresses.
-- **Users on the same network as the server, or on a VPN:** they must reach the site by its public
-  address. A private address such as `192.168.x.x` cannot be sent to HMRC.
+**The user's IP address.** The app takes it from `X-Forwarded-For`.
+- Only Bench's own Nginx in front: nothing to do.
+- Another proxy of yours in front of it (Nginx, HAProxy, Traefik, a load balancer): Bench's Nginx
+  replaces the header with that proxy's address, so every user looks like the proxy. Set up Nginx's
+  `real_ip` module (`set_real_ip_from`, `real_ip_header`) for your proxy's address, and only for that
+  one, or anyone could send a false address.
+
+**The user's port.** HMRC asks for the port the user's device connected from, never 80 or 443. Bench's
+Nginx does not pass it on. In the outermost proxy, the one users connect to, add this next to the
+other `proxy_set_header` lines, and again after `bench setup nginx`, which rewrites the file:
+```
+proxy_set_header X-Client-Port $remote_port;
+```
+
+**Your server's public address.** The app asks a public service which address your server goes out
+from, and reports that as the address users connect to. The two must be the same. They may differ if
+you have several internet lines, a separate outgoing gateway or a VPN.
+
+**Cloudflare, or any other CDN, web firewall or DDoS service.** Users then connect to that service's
+address, and HMRC wants that address and the extra hop reported. The app does not do this yet. For
+live filing, let users reach your server directly (in Cloudflare, "DNS only").
+
+**Users on the same network as the server, or on a VPN to it.** There is no public address to report,
+so a live filing is stopped. File from outside that network, or host the server elsewhere.
+
+**HTTPS ending at your proxy.** It must pass on the original host name, and `host_name` must be the
+public `https://` address, or HMRC sign-in cannot return to your site.
+
+**Check the values, not only the result.** HMRC's header check finds missing or badly formed details. It
+cannot know that an address belongs to your proxy and not your user. Sign in from outside your
+network, open your own User record and compare **Last IP** with what a "what is my IP" page shows you.
 
 ## Turn on two-factor login
 HMRC is told when the person filing last confirmed a code, so a live filing is refused without it.

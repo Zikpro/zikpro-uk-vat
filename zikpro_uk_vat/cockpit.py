@@ -276,6 +276,25 @@ def _may_use(company):
 	return bool(frappe.has_permission(VAT_SETTINGS, "read", doc=doc))
 
 
+def _require_company(company):
+	if not _may_use(company):
+		frappe.throw(
+			frappe._("You do not have access to the VAT of company {0}.").format(company),
+			frappe.PermissionError,
+		)
+
+
+def wrong_company(doctype, name, company):
+	"""Why a document that an adjustment or a schedule points at cannot be used, or None. It must
+	belong to the same company: its amounts decide what goes on that company's return."""
+	if not (doctype and name) or not frappe.get_meta(doctype).has_field("company"):
+		return None
+	other = frappe.db.get_value(doctype, name, "company")
+	if not other or other == company:
+		return None
+	return frappe._("{0} {1} belongs to {2}, not {3}.").format(frappe._(doctype), name, other, company)
+
+
 def _vat_companies():
 	"""The companies this user can choose: the default one first, then each that is in the UK, has
 	a VAT number or is already set up here."""
@@ -322,11 +341,8 @@ def _for_company(fn):
 
 	@functools.wraps(fn)
 	def run(*args, company=None, **kwargs):
-		if company and not _may_use(company):
-			frappe.throw(
-				frappe._("You do not have access to the VAT of company {0}.").format(company),
-				frappe.PermissionError,
-			)
+		if company:
+			_require_company(company)
 		with working_on(company):
 			return fn(*args, **kwargs)
 
@@ -674,13 +690,18 @@ def get_connection_status():
 	# Pre-flight readiness panel (green/amber/red) — guide before the submit.
 	c["readiness"] = _readiness(c)
 	c["public_host"] = _is_public_host()
-	c["connect_error"] = frappe.cache().get_value(connect_error_key())
+	c["connect_error"] = frappe.cache().get_value(connect_error_key(c["settings"]))
 	return c
 
 
-def connect_error_key():
-	"""Why this user's last sign-in at HMRC was not completed (written by /oauth-callback)."""
-	return f"uk_vat_connect_error:{frappe.session.user}"
+def connect_error_key(settings_name):
+	"""Why this user's last sign-in at HMRC for this company was not completed (written by /oauth-callback)."""
+	return f"uk_vat_connect_error:{frappe.session.user}:{settings_name}"
+
+
+def oauth_state_settings(state):
+	"""The VAT Settings a sign-in was started for. Read it before complete_oauth, which uses the state up."""
+	return frappe.cache().get_value(f"{_OAUTH_STATE_PREFIX}{state}") if state else None
 
 
 ACCRUAL = "Standard (Accrual)"
@@ -705,15 +726,23 @@ CASH_EXCLUSION_DUE_MONTHS = 6
 
 def _current_vat_year():
 	"""The VAT year (ERPNext Fiscal Year) that today falls in — used for the
-	scheme mid-year lock."""
+	scheme mid-year lock. A Fiscal Year can be kept for certain companies only, so the company's own
+	year comes first, then one that is for every company."""
 	from frappe.utils import nowdate
 
-	fy = frappe.db.get_value(
+	years = frappe.get_all(
 		"Fiscal Year",
-		{"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
-		"name",
+		filters={"disabled": 0, "year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
+		pluck="name", order_by="year_start_date desc",
 	)
-	return fy or nowdate()[:4]
+	companies = {}
+	for row in frappe.get_all(
+		"Fiscal Year Company", filters={"parent": ["in", years or [""]]}, fields=["parent", "company"]
+	):
+		companies.setdefault(row.parent, set()).add(row.company)
+	own = [y for y in years if _company() in companies.get(y, ())]
+	shared = [y for y in years if y not in companies]
+	return next(iter(own + shared), None) or nowdate()[:4]
 
 
 def _scheme(settings_name=None):
@@ -1891,6 +1920,8 @@ def submit_return(period_key, from_date, to_date, finalised=False):
 		}
 
 	fig = get_return_figures(from_date, to_date)
+	if not fig["ok"]:
+		return fig
 	# UX-2b: refuse to FILE a return the app knows is incomplete. `blocking` is set
 	# when the VAT accounts aren't mapped (Box 1/4 read £0 despite real VAT) or VAT
 	# is posted to unmapped accounts (Box 1/4 understated) — filing that is a
@@ -2117,6 +2148,8 @@ def prepare_return(period_key, from_date, to_date):
 	if already.get("ok") and already.get("filed"):
 		return {"ok": False, "already_filed": True, "message": "This period has already been submitted to HMRC."}
 	fig = get_return_figures(from_date, to_date)
+	if not fig["ok"]:
+		return fig
 	if fig.get("blocking"):
 		return {
 			"ok": False,
@@ -2255,11 +2288,7 @@ def approve_and_submit(return_name, finalised=False):
 			),
 			frappe.PermissionError,
 		)
-	if not _may_use(doc.company):
-		frappe.throw(
-			frappe._("You do not have access to the VAT of company {0}.").format(doc.company),
-			frappe.PermissionError,
-		)
+	_require_company(doc.company)
 	with working_on(doc.company):  # the return's own company, whatever the page was showing
 		return _file_approved(doc)
 
@@ -2277,6 +2306,8 @@ def _file_approved(doc):
 	# RECOMPUTE server-side — the figures filed are never the draft's stored numbers
 	# (invoices may have changed between preparation and approval).
 	fig = get_return_figures(from_date, to_date)
+	if not fig["ok"]:
+		return fig
 	if fig.get("blocking"):
 		return {
 			"ok": False,
@@ -2295,6 +2326,7 @@ def _file_approved(doc):
 		doc.flags.written_by_cockpit = True
 		_apply_boxes(doc, b)
 		doc.submitted_payload = frappe.as_json(_hmrc_return_payload(period_key, b))
+		_snapshot_rate_summary(doc, from_date, to_date)
 		_apply_receipt(doc, receipt)
 		doc.status = "Fulfilled"
 		doc.approval_status = "Filed"
@@ -2303,6 +2335,9 @@ def _file_approved(doc):
 		doc.flags.ignore_permissions = True
 		doc.submit()
 		frappe.db.commit()
+		# As on the one-shot route: mark the invoices in this return as claimed.
+		from zikpro_uk_vat import vat_ledger
+		vat_ledger.record_return_filed(doc, from_date, to_date)
 	except Exception as e:
 		frappe.log_error(
 			f"[cockpit] filed at HMRC but finalising draft failed for {doc.name}: {e}",
@@ -2978,7 +3013,7 @@ def save_vat_accounts(accounts):
 _TREATMENTS = VAT_TREATMENTS
 
 
-def _validate_treatment_row(t):
+def _validate_treatment_row(t, company):
 	"""Validate one incoming treatment row. Returns (row | None, error | None):
 	row=None with error=None means 'skip' (unclassified); a non-None error is a
 	hard validation failure. Extracted from save_vat_treatments (CH-1)."""
@@ -2988,8 +3023,8 @@ def _validate_treatment_row(t):
 		return None, None  # a row left unclassified is simply not stored
 	if treatment not in _TREATMENTS:
 		return None, f"Unknown VAT treatment: {treatment}"
-	if not frappe.db.exists(ITEM_TAX_TEMPLATE, tmpl):
-		return None, f"Item Tax Template '{tmpl}' does not exist."
+	if not frappe.db.exists(ITEM_TAX_TEMPLATE, {"name": tmpl, "company": company}):
+		return None, f"Item Tax Template '{tmpl}' is not a template of {company}."
 	in_box = t.get("in_box_6_7")
 	in_box = 1 if (in_box in (1, "1", True, "true", "yes")) else 0
 	return {"item_tax_template": tmpl, "vat_treatment": treatment, "in_box_6_7": in_box}, None
@@ -3015,7 +3050,7 @@ def save_vat_treatments(treatments):
 
 	rows = []
 	for t in treatments or []:
-		row, err = _validate_treatment_row(t)
+		row, err = _validate_treatment_row(t, c["company"])
 		if err:
 			return {"ok": False, "message": err}
 		if row:
@@ -3150,6 +3185,18 @@ def _flat_rate_figures(from_date, to_date):
 	}
 
 
+def _not_in_pounds():
+	"""Why this company's figures cannot go on a VAT return, or None. Every figure is read in the
+	company's own currency, and HMRC takes the nine boxes in pounds."""
+	currency = frappe.get_cached_value("Company", _company(), "default_currency") if _company() else None
+	if currency in (None, "", "GBP"):
+		return None
+	return frappe._(
+		"{0} keeps its accounts in {1}. HMRC takes a VAT return in pounds, and this app does not "
+		"convert a company's accounts, so it cannot calculate or file this return."
+	).format(_company(), currency)
+
+
 @frappe.whitelist()
 @_for_company
 def get_return_figures(from_date, to_date):
@@ -3159,6 +3206,9 @@ def get_return_figures(from_date, to_date):
 	a fixed % of VAT-inclusive turnover (Notice 733). Data-truthful; never fabricates.
 	"""
 	_require()
+	refusal = _not_in_pounds()
+	if refusal:
+		return {"ok": False, "blocking": True, "message": refusal, "warnings": [refusal], "boxes": {}}
 	scheme = _scheme()
 	if scheme == CASH:
 		fig = _cash_basis_figures(from_date, to_date)
@@ -3264,6 +3314,8 @@ def reconcile_period(from_date, to_date):
 	_require()
 	company = _company()
 	fig = get_return_figures(from_date, to_date)
+	if not fig["ok"]:
+		return fig
 	rows, reconciled, note, combined = _reconcile_rows(
 		fig.get("boxes", {}), fig.get("basis"), from_date, to_date, company
 	)
@@ -3326,6 +3378,7 @@ def post_or_hold(doc):
 
 def _confirm(doctype, name):
 	doc = frappe.get_doc(doctype, name)
+	_require_company(doc.company)
 	if not _can_post(doctype, doc):
 		frappe.throw(
 			frappe._("Only a user with the '{0}' role can confirm this.").format(APPROVER_ROLE),
@@ -3357,6 +3410,7 @@ def confirm_schedule(name):
 def _remove(doctype, name, what):
 	"""Delete a draft, or cancel a submitted document if the user may cancel it."""
 	doc = frappe.get_doc(doctype, name)
+	_require_company(doc.company)
 	allowed = (
 		frappe.has_permission(doctype, "cancel", doc=doc) if doc.docstatus == 1
 		else frappe.has_permission(doctype, "write", doc=doc) or _can_post(doctype, doc)
@@ -3674,6 +3728,8 @@ def calculation_notes(from_date, to_date):
 	_require()
 	conn = _connection()
 	fig = get_return_figures(from_date, to_date)
+	if not fig["ok"]:
+		return fig
 	boxes = fig.get("boxes", {})
 	box_rows = [
 		{"box": k.replace("box", "Box "), "label": _BOX_DERIVATION[k][0],
@@ -3959,11 +4015,7 @@ def create_cgs_schedule(company, total_input_vat, intervals, acquisition_date, b
 						reference_doctype=None, reference_name=None):
 	"""Pro (Capital Goods Scheme 5/10-interval schedule, Notice 706/2)."""
 	_require("write")
-	if not _may_use(company):
-		frappe.throw(
-			frappe._("You do not have access to the VAT of company {0}.").format(company),
-			frappe.PermissionError,
-		)
+	_require_company(company)
 	with working_on(company):
 		return _pro("create_cgs_schedule", _upsell("Capital Goods Scheme"), company, total_input_vat,
 					intervals, acquisition_date, baseline_use_pct, reference_doctype, reference_name)
@@ -4006,76 +4058,157 @@ def _null_classification_warning(sales_invoice_names):
 	]
 
 
-def _cash_load_side(ref_doctype, payment_type, from_date, to_date, company):
-	"""One cash-basis side (sales via Receive / purchases via Pay): the paid
-	fraction of each allocated invoice's net+VAT. Lifted out of _cash_basis_figures
-	(CH-1) — pure move, arithmetic unchanged."""
-	pe_filters = {
-		"docstatus": 1,
-		"posting_date": ["between", [from_date, to_date]],
-		"payment_type": payment_type,
-	}
-	if company:
-		pe_filters["company"] = company
-	pes = {
-		p.name: p
-		for p in frappe.get_all(
-			"Payment Entry", filters=pe_filters, fields=["name", "posting_date", "party"]
-		)
-	}
-	if not pes:
-		return []
-	refs = frappe.get_all(
-		"Payment Entry Reference",
-		filters={"parent": ["in", list(pes)], "reference_doctype": ref_doctype},
-		fields=["parent", "reference_name", "allocated_amount"],
+# Journals ERPNext writes to match two documents or revalue one: no money moves.
+_NOT_A_PAYMENT = ("Credit Note", "Debit Note", "Exchange Gain Or Loss", "Exchange Rate Revaluation",
+				  "Write Off Entry", "Opening Entry")
+
+
+def journal_settlements(ref_doctype, company=None, from_date=None, to_date=None, journal=None):
+	"""What Journal Entries settled on invoices: [{journal, invoice, amount, date, party, money}].
+
+	`money` is True when the same journal also moves a bank or cash account. `amount` is in the
+	currency of the party's account, below zero when a payment is taken back (a returned cheque)."""
+	je, row = frappe.qb.DocType("Journal Entry"), frappe.qb.DocType("Journal Entry Account")
+	query = (
+		frappe.qb.from_(row).join(je).on(row.parent == je.name)
+		.select(je.name.as_("journal"), je.posting_date.as_("date"), row.reference_name.as_("invoice"), row.party,
+				row.debit_in_account_currency.as_("debit"), row.credit_in_account_currency.as_("credit"))
+		.where((je.docstatus == 1) & (row.reference_type == ref_doctype) & (row.reference_name != "")
+			   & je.voucher_type.notin(_NOT_A_PAYMENT))
 	)
-	inv_names = list({r.reference_name for r in refs if r.reference_name})
-	if not inv_names:
+	if journal:
+		query = query.where(je.name == journal)
+	if company:
+		query = query.where(je.company == company)
+	if from_date and to_date:
+		query = query.where(je.posting_date[from_date:to_date])
+	rows = query.run(as_dict=True)
+	if not rows:
 		return []
-	info = {
-		i.name: i
-		for i in frappe.get_all(
-			ref_doctype,
-			filters={"name": ["in", inv_names]},
-			fields=["name", "base_net_total", "is_return", "vat_cash_excluded", *_TOTAL_FIELDS],
-		)
-	}
-	child = SALES_TAXES if ref_doctype == SALES_INVOICE else PURCHASE_TAXES
-	item_child = f"{ref_doctype} Item"
+	account = frappe.qb.DocType("Account")
+	money = set(
+		frappe.qb.from_(row).join(account).on(row.account == account.name).select(row.parent).distinct()
+		.where(row.parent.isin({r.journal for r in rows}) & account.account_type.isin(["Bank", "Cash"]))
+		.run(pluck=True)
+	)
+	sign = 1 if ref_doctype == SALES_INVOICE else -1
+	for r in rows:
+		r.amount = sign * (float(r.credit or 0) - float(r.debit or 0))
+		r.money = r.journal in money
+	return [r for r in rows if r.amount]
+
+
+# An invoice can carry its own payment: a sale at the till, or a bill entered as already paid.
+_PAID_ON_INVOICE = {
+	SALES_INVOICE: ("is_pos", ("base_paid_amount", "base_change_amount")),
+	PURCHASE_INVOICE: ("is_paid", ("base_paid_amount",)),
+}
+
+
+def share_paid_on_invoice(inv, doctype):
+	"""The share of an invoice that was paid on the invoice itself, less any change given."""
+	flag, fields = _PAID_ON_INVOICE[doctype]
+	total = float(inv.get("base_grand_total") or 0)
+	if not inv.get(flag) or not total:
+		return 0.0
+	paid = float(inv.get(fields[0]) or 0) - sum(float(inv.get(f) or 0) for f in fields[1:])
+	return min(paid / total, 1.0)  # a till rounds to the nearest penny or 5p
+
+
+def _cash_load_side(ref_doctype, from_date, to_date, company):
+	"""One cash-basis side: the paid share of each invoice's net and VAT, on the date it was paid.
+
+	Notice 731, 4.4 and 4.5: VAT is due when the money is received, and reclaimed when it is paid,
+	whatever the means. ERPNext records that in three places: a Payment Entry, a Journal Entry that
+	moves a bank or cash account, and the invoice itself (a till sale, a bill entered as paid). A
+	refund is a payment too, and its credit note already carries minus signs."""
+	period = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]]}
+	if company:
+		period["company"] = company
+	paid = []  # (invoice, amount in the party account's currency, date, party)
+	pes = {p.name: p for p in frappe.get_all(
+		"Payment Entry", filters=period, fields=["name", "posting_date", "party"])}
+	if pes:
+		for r in frappe.get_all(
+			"Payment Entry Reference",
+			filters={"parent": ["in", list(pes)], "reference_doctype": ref_doctype},
+			fields=["parent", "reference_name", "allocated_amount"],
+		):
+			if r.reference_name:
+				paid.append((r.reference_name, r.allocated_amount, pes[r.parent].posting_date, pes[r.parent].party))
+	paid += [(j.invoice, j.amount, j.date, j.party)
+			 for j in journal_settlements(ref_doctype, company, from_date, to_date) if j.money]
+
+	flag, paid_fields = _PAID_ON_INVOICE[ref_doctype]
+	party = "customer" if ref_doctype == SALES_INVOICE else "supplier"
+	fields = ["name", "posting_date", f"{party} as party", "base_net_total", "is_return", "vat_cash_excluded",
+			  flag, *paid_fields, *_TOTAL_FIELDS]
+	info = {i.name: i for i in frappe.get_all(ref_doctype, filters={**period, flag: 1}, fields=fields)}
+	shares = [(i.name, share_paid_on_invoice(i, ref_doctype), i.posting_date, i.party) for i in info.values()]
+	others = list({p[0] for p in paid} - set(info))
+	if others:
+		info.update({i.name: i for i in frappe.get_all(ref_doctype, filters={"name": ["in", others]}, fields=fields)})
+	shares += [(name, invoice_share(info[name], amount), date, who)
+			   for name, amount, date, who in paid if name in info]
+	if not shares:
+		return []
+
+	# Section 2.7 supplies are counted on the invoice date by _cash_excluded_side, so not here as well.
+	on_invoice_date = {n for n, i in info.items() if i.vat_cash_excluded}
+	on_invoice_date |= _reverse_charge_invoice_names(ref_doctype, "1900-01-01", to_date, company)
+	names = [n for n in info if n not in on_invoice_date]
 	accts = vat_accounts(OUTPUT_VAT if ref_doctype == SALES_INVOICE else INPUT_VAT)
-	vat_map = _vat_by_parent(child, ref_doctype, inv_names, accts)
-	# Outside-scope net is excluded before apportioning the paid fraction.
-	excluded = _excluded_net_by_parent(item_child, ref_doctype, inv_names, _outside_scope_templates())
-	items = []
-	for r in refs:
-		row = _cash_paid_row(r, ref_doctype, info, pes, vat_map, excluded)
-		if row:
-			items.append(row)
-	return items
+	vat_map = _vat_by_parent(SALES_TAXES if ref_doctype == SALES_INVOICE else PURCHASE_TAXES, ref_doctype, names, accts)
+	# Outside-scope net is excluded before apportioning the paid share.
+	excluded = _excluded_net_by_parent(f"{ref_doctype} Item", ref_doctype, names, _outside_scope_templates())
+	return [
+		{
+			"doctype": ref_doctype,
+			"name": name,
+			"date": str(date) if date else None,
+			"party": who or info[name].party,
+			"net": (float(info[name].base_net_total or 0) - excluded.get(name, 0.0)) * share,
+			"vat": vat_map.get(name, 0.0) * share,
+			"share": share,  # Pro apportions the exempt part of a partly paid invoice with it
+			"is_return": bool(info[name].is_return),
+		}
+		for name, share, date, who in shares if share and name not in on_invoice_date
+	]
 
 
-def _cash_paid_row(r, ref_doctype, info, pes, vat_map, excluded):
-	"""Build one cash-basis row for a payment allocation, or None to skip it.
-	Skips unknown invoices, Notice 731-excluded supplies (accrual-based elsewhere),
-	and zero-total invoices."""
-	inv = info.get(r.reference_name)
-	if not inv or inv.get("vat_cash_excluded"):
-		return None
-	frac = invoice_share(inv, r.allocated_amount)
-	if not frac:
-		return None
-	pe = pes[r.parent]
-	net_in_scope = float(inv.base_net_total or 0) - excluded.get(r.reference_name, 0.0)
-	return {
-		"doctype": ref_doctype,
-		"name": r.reference_name,
-		"date": str(pe.posting_date) if pe.posting_date else None,
-		"party": pe.party,
-		"net": net_in_scope * frac,
-		"vat": vat_map.get(r.reference_name, 0.0) * frac,
-		"is_return": bool(inv.is_return),
-	}
+def _listed(names):
+	return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+
+
+def _cash_unmatched_warnings(from_date, to_date, company):
+	"""Money and journals in the period that the cash figures cannot place on an invoice."""
+	period = {"docstatus": 1, "posting_date": ["between", [from_date, to_date]]}
+	if company:
+		period["company"] = company
+	entries = frappe.get_all(
+		"Payment Entry", filters={**period, "party_type": ["in", ["Customer", "Supplier"]]},
+		fields=["name", "unallocated_amount"], order_by="posting_date asc, name asc")
+	on_orders = set(frappe.get_all(
+		"Payment Entry Reference",
+		filters={"parent": ["in", [e.name for e in entries] or [""]], "allocated_amount": [">", 0],
+				 "reference_doctype": ["in", ["Sales Order", "Purchase Order"]]}, pluck="parent"))
+	loose = [e.name for e in entries if float(e.unallocated_amount or 0) > 0 or e.name in on_orders]
+	warnings = []
+	if loose:
+		warnings.append(
+			f"Payments in this period not matched to an invoice: {_listed(loose)}. They are NOT in these "
+			"figures. On cash accounting VAT is due when the money is received, deposits included "
+			"(VAT Notice 731, 4.4 and 5.1). Match them to their invoices, or add an adjustment."
+		)
+	no_money = sorted({j.journal for dt in (SALES_INVOICE, PURCHASE_INVOICE)
+					   for j in journal_settlements(dt, company, from_date, to_date) if not j.money})
+	if no_money:
+		warnings.append(
+			f"Journal entries that settle an invoice without a bank or cash account: {_listed(no_money)}. "
+			"They are NOT in these figures. If one is a set-off or a payment in kind, VAT is due on it "
+			"(VAT Notice 731, 5.9): add an adjustment. A debt written off needs nothing."
+		)
+	return warnings
 
 
 def _cash_excluded_side(ref_doctype, from_date, to_date, company):
@@ -4176,17 +4309,16 @@ def _cash_exclusion_warnings(from_date, to_date, company):
 
 
 def _cash_basis_figures(from_date, to_date):
-	"""Cash-basis: boxes from PAYMENTS allocated in the period (Payment Entry).
+	"""Cash-basis: boxes from PAYMENTS made in the period, however they were recorded (_cash_load_side).
 
-	For each payment allocation to an invoice, the VAT/net counted is the paid
-	fraction (allocated / invoice grand total) of that invoice's VAT/net — so
-	partial payments and credit notes are handled proportionally. Invoices flagged
+	For each payment of an invoice, the VAT/net counted is the paid share of that invoice's
+	VAT/net — so partial payments and refunds are handled proportionally. Invoices flagged
 	under Notice 731 §6 are instead accounted on the invoice date (_cash_excluded_side).
 	"""
 	company = _company()
-	sales = _cash_load_side(SALES_INVOICE, "Receive", from_date, to_date, company)
+	sales = _cash_load_side(SALES_INVOICE, from_date, to_date, company)
 	sales += _cash_excluded_side(SALES_INVOICE, from_date, to_date, company)
-	purchases = _cash_load_side(PURCHASE_INVOICE, "Pay", from_date, to_date, company)
+	purchases = _cash_load_side(PURCHASE_INVOICE, from_date, to_date, company)
 	purchases += _cash_excluded_side(PURCHASE_INVOICE, from_date, to_date, company)
 	# NEVER show a silent £0: an unmapped VAT account means we can't identify VAT on
 	# any invoice, so warn loudly (and block filing) instead of returning fake zeros.
@@ -4205,6 +4337,7 @@ def _cash_basis_figures(from_date, to_date):
 	# scheme. Dedupe names — one invoice can appear across several payment allocations.
 	warnings.extend(_null_classification_warning(list({s["name"] for s in sales})))
 	warnings.extend(_cash_exclusion_warnings(from_date, to_date, company))
+	warnings.extend(_cash_unmatched_warnings(from_date, to_date, company))
 	return {
 		"ok": True,
 		"warnings": warnings,

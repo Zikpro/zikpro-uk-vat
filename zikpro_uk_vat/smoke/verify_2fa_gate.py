@@ -1,6 +1,6 @@
 """F5: enforce-2FA-for-filing guard + MFA header truthfulness (no frozen edit).
 
-Frappe 2FA is ROLE-BASED (a Role with two_factor_auth=1) and Administrator is always exempt.
+Frappe 2FA is ROLE-BASED (a Role with two_factor_auth=1).
 Enforcement = flag the VAT/filing roles (or System Manager) with two_factor_auth=1; filers then
 carry a genuine MFA event, and the frozen Gov-Client-Multi-Factor header is truthful.
 
@@ -41,7 +41,6 @@ def run():
 		frappe.db.set_single_value("System Settings", "enable_two_factor_auth", 1)
 		frappe.db.set_single_value("System Settings", "two_factor_method", "OTP App"); frappe.clear_cache()
 		check("2FA on + 2FA role -> _two_factor_active(user) True", ck._two_factor_active(USER) is True)
-		check("Administrator is exempt (documented) -> False", ck._two_factor_active("Administrator") is False)
 
 		# Filing guard wiring (production + no 2FA blocks).
 		check("every filing path meets the MFA gate (_file_to_hmrc)", "_filing_refusal(c)" in inspect.getsource(ck._file_to_hmrc)

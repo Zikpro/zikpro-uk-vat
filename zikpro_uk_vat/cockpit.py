@@ -149,12 +149,10 @@ def _mfa_refusal(c):
 		return None
 	user = frappe.session.user
 	if user == "Administrator":
-		# Frappe exempts Administrator from 2FA, so the generic advice below could
-		# never be satisfied from this account — a dead end, not a gate.
+		# A shared account does not say who filed. (Frappe does ask Administrator for a code.)
 		message = (
-			"Sign in as a named System Manager user to file this return. Frappe exempts "
-			"the Administrator account from Two-Factor Authentication, so a filing from "
-			"Administrator can never carry the multi-factor login record HMRC requires."
+			"Sign in as a named System Manager user to file this return. Administrator is a "
+			"shared account, so the filing would not show which person filed it."
 		)
 	elif not _two_factor_active(user):
 		message = (

@@ -713,6 +713,27 @@ def prove_readiness():
 	res["has_all_rows"] = {"connection", "environment", "host", "fph"}.issubset(rows.keys())
 	res["env_row"] = rows.get("environment", {}).get("status") in ("ok", "warn")
 
+	# Local names and private addresses are not public: the site tells its user so beforehand.
+	orig_url = _f.utils.get_url
+	expected = {
+		"http://localhost:8000": False, "http://127.0.0.1:8000": False, "http://[::1]:8000": False,
+		"http://0.0.0.0": False, "http://site1.local:8000": False, "http://trial.test:8000": False,
+		"http://vat.localhost": False, "http://erp:8000": False, "http://10.1.2.3": False,
+		"http://172.16.4.5:8000": False, "http://192.168.1.20": False,
+		"https://ziktax.frappe.cloud": True, "https://erp.local-foods.co.uk": True,
+		"https://erp.testing.co.uk": True, "https://8.8.8.8": True,
+	}
+	try:
+		wrong = []
+		for url, public in expected.items():
+			_f.utils.get_url = lambda *a, _url=url, **k: _url
+			if _c._is_public_host() is not public:
+				wrong.append(url)
+	finally:
+		_f.utils.get_url = orig_url
+	print("public-host check wrong for:", wrong, flush=True)
+	res["local_and_public_hosts_told_apart"] = not wrong
+
 	orig_pub, orig_prod = _c._is_public_host, _c._hmrc_production
 	try:
 		_c._is_public_host = lambda: False  # simulate localhost

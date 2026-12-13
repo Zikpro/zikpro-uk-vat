@@ -5,6 +5,7 @@ OAuth code) so the cockpit can evolve without touching HMRC-facing logic. All
 methods here are read-only or build a redirect URL; none change what HMRC receives.
 """
 
+import ipaddress
 import math
 import re
 import time
@@ -467,12 +468,21 @@ def _orphaned_pro_schedules():
 	)
 
 
+# Endings that only ever resolve inside one machine or one office network.
+_LOCAL_HOST_ENDINGS = (".local", ".localhost", ".test", ".internal", ".lan")
+
+
 def _is_public_host():
 	"""True when this site is served on a public host (not localhost). Production filing needs a
 	public HTTPS host so the fraud-prevention headers carry a real client IP; sandbox is fine on
 	localhost (the tenant pulls tokens; the browser round-trip is the user's own machine)."""
 	url = (frappe.utils.get_url() or "").lower()
-	return not any(h in url for h in ("localhost", "127.0.0.1", "0.0.0.0", "://[::1]", ".local"))
+	host = urllib.parse.urlsplit(url if "://" in url else f"//{url}").hostname or ""
+	try:
+		return ipaddress.ip_address(host).is_global
+	except ValueError:
+		# A name, not an address. A name with no dot is a machine on the local network.
+		return "." in host and not host.endswith(_LOCAL_HOST_ENDINGS)
 
 
 def _readiness(c):
@@ -509,7 +519,10 @@ def _readiness(c):
 	rows.append({"key": "fph", "label": "Fraud-prevention headers",
 				 "status": ("ok" if public else "warn"),
 				 "detail": ("Checked automatically before each filing." if public
-							else "May be inaccurate on a local host; validated at filing.")})
+							else "They may be wrong on a local host, and a live filing is stopped if they are."
+							if is_prod
+							else "They may be wrong on a local host. A sandbox filing still goes ahead and shows "
+							"you what HMRC found; a live filing would be stopped.")})
 	if is_prod:
 		for key, label, refusal in (
 			("login", "Two-factor login", _mfa_refusal(c)),
@@ -1723,7 +1736,8 @@ def submit_return(period_key, from_date, to_date, finalised=False):
 		return res
 	receipt = res["receipt"]
 	record = _record_submission(c, period_key, from_date, to_date, b, receipt)
-	return {"ok": True, "receipt": receipt, "boxes": b, "record": record}
+	return {"ok": True, "receipt": receipt, "boxes": b, "record": record,
+			"header_warning": res.get("header_warning")}
 
 
 def _hmrc_return_payload(period_key, b):
@@ -1747,7 +1761,8 @@ def _hmrc_return_payload(period_key, b):
 
 def _file_to_hmrc(c, period_key, b):
 	"""POST the 9 boxes to HMRC and normalise the response. Shared by the one-shot
-	submit_return and the approver flow. Returns {ok, receipt} or {ok:False, ...}."""
+	submit_return and the approver flow. Returns {ok, receipt, header_warning} or
+	{ok:False, ...}."""
 	refusal = _filing_refusal(c)
 	if refusal:
 		return refusal
@@ -1757,8 +1772,18 @@ def _file_to_hmrc(c, period_key, b):
 	# HMRC-reported header errors so inaccurate FPH never reach HMRC under the shared broker
 	# application; fail-OPEN (logged) if the validator itself is unavailable, so a validator/
 	# HMRC outage does not halt all filing (HMRC still monitors FPH on the real submission).
+	# SANDBOX only warns: someone trying the app on their own machine has no public address for
+	# the headers to carry, and a test filing reaches no taxpayer's record. _hmrc_production also
+	# chooses the address the return is posted to, so this can never let a live filing through.
 	verdict, detail = _fph_gate(c["settings"])
-	if verdict == "invalid":
+	header_warning = ""
+	if verdict == "invalid" and not _hmrc_production(c["settings"]):
+		header_warning = (
+			"HMRC found problems with the fraud-prevention headers this site sent. This test filing went "
+			"ahead, but a live filing would be stopped. Before filing live, use a public HTTPS address for "
+			"this site. " + detail
+		)
+	elif verdict == "invalid":
 		return {
 			"ok": False,
 			"fph_blocked": True,
@@ -1784,7 +1809,7 @@ def _file_to_hmrc(c, period_key, b):
 			# Receipt-Signature is DEPRECATED by HMRC ("DO NOT USE") — not stored.
 			"correlation_id": resp.headers.get("X-CorrelationId"),
 		}
-		return {"ok": True, "receipt": receipt}
+		return {"ok": True, "receipt": receipt, "header_warning": header_warning}
 	frappe.log_error(f"[cockpit] submit {resp.status_code}: {resp.text[:500]}", _LOG_DASHBOARD)
 	# HMRC wraps the useful detail in errors[] — the top-level message is just
 	# "Business validation error", which tells the user nothing.
@@ -1987,7 +2012,7 @@ def _fph_gate(settings_name):
 	"""A2 pre-submit gate: validate the fraud-prevention headers this site would send against
 	HMRC's validator. Returns (verdict, detail) where verdict is:
 	  'valid'       → headers pass, filing allowed;
-	  'invalid'     → HMRC reported header ERRORS → BLOCK the filing;
+	  'invalid'     → HMRC reported header ERRORS → BLOCK a live filing, warn on a sandbox one;
 	  'unavailable' → could not validate (no app token / validator unreachable) → fail-OPEN with
 	                  a logged warning (a validator/HMRC outage must not halt all filing; HMRC
 	                  still monitors FPH on the real submission)."""
@@ -2013,7 +2038,12 @@ def _fph_gate(settings_name):
 	errors = body.get("errors") or []
 	if resp.status_code == 200 and (body.get("code") == "VALID_HEADERS" or not errors):
 		return "valid", "VALID_HEADERS"
-	return "invalid", f"{body.get('code') or resp.status_code}: {errors or body}"
+	# Name the header and say what HMRC said about it, rather than printing the raw reply.
+	found = "; ".join(
+		": ".join(p for p in (", ".join(e.get("headers") or []), e.get("message") or e.get("code")) if p)
+		for e in errors
+	)
+	return "invalid", f"HMRC said: {found or body.get('message') or body.get('code') or resp.status_code}"
 
 
 @frappe.whitelist()
@@ -2088,7 +2118,8 @@ def approve_and_submit(return_name, finalised=False):
 			f"[cockpit] filed at HMRC but finalising draft failed for {return_name}: {e}",
 			_LOG_DASHBOARD,
 		)
-	return {"ok": True, "receipt": receipt, "boxes": b, "record": doc.name}
+	return {"ok": True, "receipt": receipt, "boxes": b, "record": doc.name,
+			"header_warning": res.get("header_warning")}
 
 
 @frappe.whitelist()

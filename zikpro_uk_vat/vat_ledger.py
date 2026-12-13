@@ -24,20 +24,24 @@ LEDGER = "VAT Ledger Entry"
 
 # ---- derivation -----------------------------------------------------------
 
-def _invoice_vat_net(doc):
-	"""(vat, net_in_scope) for a submitted Sales/Purchase Invoice — VAT-only (posted
-	to the configured VAT accounts) with outside-scope net excluded. Reuses the exact
+def _vat_net(doctype, company, base_nets):
+	"""{invoice: (vat, net_in_scope)} for {invoice: base_net_total} of one company — VAT-only
+	(posted to the configured VAT accounts) with outside-scope net excluded. Reuses the exact
 	extraction the 9-box engine uses, so ledger and return can never disagree."""
-	if doc.doctype == c.SALES_INVOICE:
-		child, item_child, vtype = c.SALES_TAXES, f"{c.SALES_INVOICE} Item", c.OUTPUT_VAT
+	if doctype == c.SALES_INVOICE:
+		child, vtype = c.SALES_TAXES, c.OUTPUT_VAT
 	else:
-		child, item_child, vtype = c.PURCHASE_TAXES, f"{c.PURCHASE_INVOICE} Item", c.INPUT_VAT
-	with c.working_on(doc.company):  # the invoice's own company's VAT accounts
+		child, vtype = c.PURCHASE_TAXES, c.INPUT_VAT
+	names = list(base_nets)
+	with c.working_on(company):  # the invoices' own company's VAT accounts
 		accts, outside = c.vat_accounts(vtype), c._outside_scope_templates()
-	vat = c._vat_by_parent(child, doc.doctype, [doc.name], accts).get(doc.name, 0.0)
-	excluded = c._excluded_net_by_parent(item_child, doc.doctype, [doc.name], outside).get(doc.name, 0.0)
-	net = flt(doc.get("base_net_total") or 0) - flt(excluded)
-	return flt(vat), flt(net)
+	vat = c._vat_by_parent(child, doctype, names, accts)
+	excluded = c._excluded_net_by_parent(f"{doctype} Item", doctype, names, outside)
+	return {n: (flt(vat.get(n)), flt(base_nets[n]) - flt(excluded.get(n))) for n in names}
+
+
+def _invoice_vat_net(doc):
+	return _vat_net(doc.doctype, doc.company, {doc.name: doc.get("base_net_total")})[doc.name]
 
 
 def _vat_box(doctype):
@@ -81,7 +85,7 @@ def record_adjustment(doc, method=None):
 	amount = flt(doc.amount)
 	is_vat_box = doc.vat_box in _VAT_BOXES
 	_write(
-		doc, event_type="Adjusted", basis=(c._scheme() == c.CASH and "Cash" or "Accrual"),
+		doc, event_type="Adjusted", basis=(_scheme_of(doc.company) == c.CASH and "Cash" or "Accrual"),
 		vat_box=doc.vat_box,
 		net=0 if is_vat_box else amount,
 		vat=amount if is_vat_box else 0,
@@ -155,6 +159,44 @@ def record_payment_realisation(doc, method=None):
 		touched.add((inv_dt, inv.name))
 	for dt, name in touched:
 		_refresh_status(dt, name)
+
+
+def remake_entries(company):
+	"""Invoices posted before the company's VAT accounts and treatments were set up carry entries
+	worked out without them (VAT of £0). Make those again, with the payments against them. Entries
+	that are already right are left alone, and so is an invoice in a filed return: that is history.
+	Returns how many invoices were corrected."""
+	corrected = []
+	for dt in (c.SALES_INVOICE, c.PURCHASE_INVOICE):
+		mine = {"company": company, "source_doctype": dt}
+		filed = set(frappe.get_all(LEDGER, filters={**mine, "event_type": "Filed"}, pluck="source_name"))
+		written = {
+			e.source_name: (flt(e.vat_amount), flt(e.net_amount))
+			for e in frappe.get_all(LEDGER, filters={**mine, "event_type": "Accrued"},
+									fields=["source_name", "vat_amount", "net_amount"])
+			if e.source_name not in filed
+		}
+		for names in frappe.utils.create_batch(list(written), 500):
+			nets = {i.name: i.base_net_total for i in frappe.get_all(
+				dt, filters={"name": ["in", names], "docstatus": 1}, fields=["name", "base_net_total"])}
+			for name, now in _vat_net(dt, company, nets).items():
+				if all(abs(a - b) < 0.005 for a, b in zip(now, written[name], strict=True)):
+					continue
+				record_invoice_accrual(frappe.get_doc(dt, name))
+				corrected.append(name)
+	if corrected:
+		for payment in set(frappe.get_all(
+			LEDGER, filters={"company": company, "event_type": "Realised", "source_name": ["in", corrected]}, pluck="origin_ref"
+		)):
+			record_payment_realisation(frappe.get_doc("Payment Entry", payment))
+	return len(corrected)
+
+
+def remake_all_entries():
+	"""Daily. Not when VAT Settings are saved: a full job queue would then refuse the save."""
+	for company in frappe.get_all(c.VAT_SETTINGS, pluck="company"):
+		remake_entries(company)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduled job: one company's corrections stand if the next one fails
 
 
 def clear_source_entries(doc, method=None):

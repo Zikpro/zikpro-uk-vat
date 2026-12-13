@@ -274,7 +274,10 @@ doc_events = {
             # HMRC 700/18: repay bad-debt relief when the recovered sale is fully paid.
             "zikpro_uk_vat.vat_adjustment_schedule.reverse_bad_debt_on_recovery",
         ],
-        "on_cancel": "zikpro_uk_vat.vat_ledger.clear_source_entries",
+        "on_cancel": [
+            "zikpro_uk_vat.vat_ledger.clear_source_entries",
+            "zikpro_uk_vat.vat_adjustment_schedule.restore_relief_on_payment_cancel",
+        ],
     },
 }
 

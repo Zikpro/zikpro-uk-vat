@@ -63,7 +63,7 @@ window.mount_vat_cockpit = function (el) {
 				showAdjForm: false,
 				adjBusy: false,
 				adjMsg: "",
-				adjForm: { adjustment_type: "Bad Debt Relief", vat_box: "Box 4", amount: null, reason: "", notice_ref: "" },
+				adjForm: { adjustment_type: "", vat_box: "", amount: null, reason: "", notice_ref: "" },
 				adjTypes: ["Error Correction (Notice 700/45)", "Partial Exemption", "Bad Debt Relief", "Capital Goods Scheme", "Fuel Scale Charge", "Other"],
 				adjBoxes: ["Box 1", "Box 2", "Box 4", "Box 6", "Box 7", "Box 8", "Box 9"],
 				proInstalled: false,
@@ -111,8 +111,8 @@ window.mount_vat_cockpit = function (el) {
 					{ key: "settings", label: "Settings", hint: "Company, HMRC credentials & VAT scheme" },
 				],
 				setInfo: {},
-				adjForm: { pe_from: "", pe_to: "", cgs_total: null, cgs_intervals: 5, cgs_baseline: null, cgs_interval_use: null },
-				peResult: null, cgsResult: null, adjBusy: false, cgsBusy: false,
+				yearEndForm: { pe_from: "", pe_to: "", cgs_total: null, cgs_intervals: 5, cgs_baseline: null, cgs_interval_use: null },
+				peResult: null, cgsResult: null, cgsBusy: false,
 				fph: null,
 				fphBusy: false,
 				setForm: { billing_contact: "", vat_accounting_scheme: "", client_id: "", redirect_url: "", client_secret: "", broker_signup_token: "" },
@@ -521,6 +521,7 @@ window.mount_vat_cockpit = function (el) {
 			addAdjustment() {
 				if (!this.selectedObl) return;
 				const f = this.adjForm;
+				if (!f.adjustment_type || !f.vat_box) { this.adjMsg = "Choose the adjustment type and the box it goes in."; return; }
 				if (!f.amount || Number(f.amount) === 0) { this.adjMsg = "Enter a non-zero amount."; return; }
 				if (!f.reason || !f.reason.trim()) { this.adjMsg = "A reason is required (audit trail)."; return; }
 				this.adjBusy = true; this.adjMsg = "";
@@ -535,7 +536,7 @@ window.mount_vat_cockpit = function (el) {
 						const res = r.message || {};
 						if (res.ok) {
 							this.showAdjForm = false;
-							this.adjForm = { adjustment_type: "Bad Debt Relief", vat_box: "Box 4", amount: null, reason: "", notice_ref: "" };
+							this.adjForm = { adjustment_type: "", vat_box: "", amount: null, reason: "", notice_ref: "" };
 							this.calculate();
 						} else { this.adjMsg = res.message || "Could not save the adjustment."; }
 					},
@@ -722,15 +723,15 @@ window.mount_vat_cockpit = function (el) {
 			calcPeAnnual() {
 				this.adjBusy = true; this.peResult = null;
 				frappe.call({ method: "zikpro_uk_vat.cockpit.pe_annual_adjustment",
-					args: { from_date: this.adjForm.pe_from, to_date: this.adjForm.pe_to },
+					args: { from_date: this.yearEndForm.pe_from, to_date: this.yearEndForm.pe_to },
 					callback: (r) => { this.peResult = r.message || null; },
 					always: () => { this.adjBusy = false; } });
 			},
 			previewCgs() {
 				this.cgsBusy = true; this.cgsResult = null;
 				frappe.call({ method: "zikpro_uk_vat.cockpit.cgs_preview",
-					args: { total_input_vat: this.adjForm.cgs_total, intervals: this.adjForm.cgs_intervals,
-						baseline_use_pct: this.adjForm.cgs_baseline, interval_use_pct: this.adjForm.cgs_interval_use },
+					args: { total_input_vat: this.yearEndForm.cgs_total, intervals: this.yearEndForm.cgs_intervals,
+						baseline_use_pct: this.yearEndForm.cgs_baseline, interval_use_pct: this.yearEndForm.cgs_interval_use },
 					callback: (r) => { this.cgsResult = r.message || null; },
 					always: () => { this.cgsBusy = false; } });
 			},
@@ -1431,10 +1432,10 @@ window.mount_vat_cockpit = function (el) {
 									<div v-else class="vc-card" style="max-width:none; padding:14px 16px">
 										<div class="vc-filter">
 											<label>Type
-												<select v-model="adjForm.adjustment_type"><option v-for="t in adjTypes" :key="t">{{ t }}</option></select>
+												<select v-model="adjForm.adjustment_type"><option value="" disabled>Choose…</option><option v-for="t in adjTypes" :key="t">{{ t }}</option></select>
 											</label>
 											<label>Box
-												<select v-model="adjForm.vat_box"><option v-for="b in adjBoxes" :key="b">{{ b }}</option></select>
+												<select v-model="adjForm.vat_box"><option value="" disabled>Choose…</option><option v-for="b in adjBoxes" :key="b">{{ b }}</option></select>
 											</label>
 											<label>Amount
 												<input type="number" step="0.01" v-model="adjForm.amount" placeholder="e.g. -50.00" />
@@ -1570,9 +1571,9 @@ window.mount_vat_cockpit = function (el) {
 					<template v-if="proInstalled">
 					<div class="vc-card">
 						<div class="vc-form-head">Partial Exemption — annual adjustment</div>
-						<div class="vc-field"><label>VAT year from</label><input type="date" v-model="adjForm.pe_from" /></div>
-						<div class="vc-field"><label>VAT year to</label><input type="date" v-model="adjForm.pe_to" /></div>
-						<button class="vc-btn primary" :disabled="adjBusy || !adjForm.pe_from || !adjForm.pe_to" @click="calcPeAnnual">{{ adjBusy ? 'Calculating…' : 'Calculate PE adjustment' }}</button>
+						<div class="vc-field"><label>VAT year from</label><input type="date" v-model="yearEndForm.pe_from" /></div>
+						<div class="vc-field"><label>VAT year to</label><input type="date" v-model="yearEndForm.pe_to" /></div>
+						<button class="vc-btn primary" :disabled="adjBusy || !yearEndForm.pe_from || !yearEndForm.pe_to" @click="calcPeAnnual">{{ adjBusy ? 'Calculating…' : 'Calculate PE adjustment' }}</button>
 						<div v-if="peResult" style="margin-top:12px">
 							<div class="vc-row"><span class="vc-k">Recovery %</span><span>{{ peResult.recovery_pct }}%</span></div>
 							<div class="vc-row"><span class="vc-k">Taxable supplies</span><span>{{ fmtMoney(peResult.taxable_supplies) }}</span></div>
@@ -1585,10 +1586,10 @@ window.mount_vat_cockpit = function (el) {
 					</div>
 					<div class="vc-card">
 						<div class="vc-form-head">Capital Goods Scheme — interval adjustment</div>
-						<div class="vc-field"><label>Total input VAT on the asset</label><input type="number" v-model.number="adjForm.cgs_total" /></div>
-						<div class="vc-field"><label>Intervals</label><select v-model.number="adjForm.cgs_intervals"><option :value="5">5 (computers, ships, aircraft)</option><option :value="10">10 (land &amp; buildings)</option></select></div>
-						<div class="vc-field"><label>Baseline taxable-use %</label><input type="number" v-model.number="adjForm.cgs_baseline" /></div>
-						<div class="vc-field"><label>This interval's taxable-use %</label><input type="number" v-model.number="adjForm.cgs_interval_use" /></div>
+						<div class="vc-field"><label>Total input VAT on the asset</label><input type="number" v-model.number="yearEndForm.cgs_total" /></div>
+						<div class="vc-field"><label>Intervals</label><select v-model.number="yearEndForm.cgs_intervals"><option :value="5">5 (computers, ships, aircraft)</option><option :value="10">10 (land &amp; buildings)</option></select></div>
+						<div class="vc-field"><label>Baseline taxable-use %</label><input type="number" v-model.number="yearEndForm.cgs_baseline" /></div>
+						<div class="vc-field"><label>This interval's taxable-use %</label><input type="number" v-model.number="yearEndForm.cgs_interval_use" /></div>
 						<button class="vc-btn primary" :disabled="cgsBusy" @click="previewCgs">{{ cgsBusy ? 'Calculating…' : 'Preview interval adjustment' }}</button>
 						<div v-if="cgsResult" style="margin-top:12px">
 							<div class="vc-row"><span class="vc-k">Interval adjustment</span><span>{{ fmtMoney(cgsResult.amount) }}</span></div>

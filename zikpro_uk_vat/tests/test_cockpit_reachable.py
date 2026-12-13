@@ -56,3 +56,37 @@ def prove_cockpit_reachable():
 		res[f"whitelisted:{short}"] = bool(fn) and fn in frappe.whitelisted
 
 	return res
+
+
+def _page_state_names(source):
+	"""The names declared at the top level of the page's `data() { return {...} }`, repeats kept."""
+	body = source[re.search(r"\bdata\(\)\s*\{\s*return\s*\{", source).end():]
+	token = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`|(\w+)\s*:|([{\[(])|([}\])])', re.S)
+	names, depth = [], 1
+	for m in token.finditer(body):
+		name, opens, closes = m.groups()
+		if name and depth == 1:
+			names.append(name)
+		depth += bool(opens) - bool(closes)
+		if not depth:
+			return names
+	raise ValueError("data() is never closed")
+
+
+def prove_page_state_declared_once():
+	"""JavaScript silently keeps the LAST of two fields with one name. The adjustment form and the
+	year-end calculators were both `adjForm`, so the adjustment form opened without its own fields."""
+	with open(frappe.get_app_path(APP, "public", "js", "vat_cockpit.bundle.js"), encoding="utf-8") as f:
+		source = f.read()
+	names = _page_state_names(source)
+	repeated = sorted({n for n in names if names.count(n) > 1})
+	print("repeated:", repeated, flush=True)
+	return {
+		"page_state_found": len(names) > 60 and {"active", "adjForm", "yearEndForm"} <= set(names),
+		"no_name_declared_twice": not repeated,
+		"scanner_sees_a_repeat": _page_state_names(
+			"data() { return { a: 1, b: { a: 2 }, // a: 3\n a: [4] }; }") == ["a", "b", "a"],
+		# Both the first opening and the reset after a save. (The bad-debt schedule form does start
+		# on Box 4: that is the only type it offers, and where bad-debt relief belongs.)
+		"no_box_chosen_for_the_user": re.findall(r'adjForm\s*[:=]\s*\{[^}]*vat_box: "([^"]*)"', source) == ["", ""],
+	}

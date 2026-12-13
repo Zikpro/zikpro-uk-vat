@@ -77,7 +77,7 @@ HMRC is told when the person filing last confirmed a code, so a live filing is r
 2. On the Role, turn on Two Factor Authentication for the roles that file.
 3. The user signs out, then in again with their password and code. Social login does not count.
 
-Frappe never asks `Administrator` for a code, so file as a named user.
+The app does not file live as `Administrator`, because a shared account does not show who filed. Use a named user.
 
 ## Check it before you rely on it
 1. Open **UK VAT**, then **Connect**, and press **Get sandbox access**.

@@ -1187,14 +1187,6 @@ def get_user_ids():
         if user_doc.name:
             identifiers.append(f"user_id={quote(user_doc.name)}")
 
-        # Get roles safely
-        try:
-            roles = user_doc.get_roles()
-            if roles:
-                identifiers.append(f"roles={quote(','.join(roles))}")
-        except Exception as role_err:
-            frappe.log_error("Role Fetch Error", frappe.get_traceback())
-
         return "&".join(identifiers)
 
     except Exception as e:

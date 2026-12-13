@@ -101,7 +101,7 @@ def run():
 				setattr(ck, name, fn)
 
 		# 6. and the warning reaches the person filing, whichever button they used
-		for route in (ck.submit_return, ck.approve_and_submit):
+		for route in (ck.submit_return, ck._file_approved):  # approving: test_companies files one and reads it
 			check(f"{route.__name__} passes the warning on", 'res.get("header_warning")' in inspect.getsource(route))
 	finally:
 		ck._fph_app_token = orig_token

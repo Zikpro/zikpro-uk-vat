@@ -6,6 +6,8 @@ for tokens (via cockpit.complete_oauth) and bounces back to the cockpit. The fro
 production api.py callback is left untouched.
 """
 
+from urllib.parse import quote
+
 import frappe
 
 from zikpro_uk_vat import cockpit
@@ -13,8 +15,12 @@ from zikpro_uk_vat import cockpit
 no_cache = 1
 
 
-def _back(status):
-	frappe.local.flags.redirect_location = f"/app/vat-cockpit?connect={status}"
+def _back(status, settings=None):
+	location = f"/app/vat-cockpit?connect={status}"
+	if settings:  # open the page on the company that was just connected
+		company = frappe.db.get_value("VAT Settings", settings, "company")
+		location += f"&company={quote(company)}"
+	frappe.local.flags.redirect_location = location
 	raise frappe.Redirect
 
 
@@ -24,7 +30,7 @@ def get_context(context):
 		_back("denied")
 
 	# Direct mode returns ?code&state; broker mode returns ?broker_code&nonce.
-	_settings, err = cockpit.complete_oauth(
+	settings, err = cockpit.complete_oauth(
 		frappe.form_dict.get("code"), frappe.form_dict.get("state"),
 		broker_code=frappe.form_dict.get("broker_code"), nonce=frappe.form_dict.get("nonce"))
-	_back("error" if err else "success")
+	_back("error" if err else "success", settings)

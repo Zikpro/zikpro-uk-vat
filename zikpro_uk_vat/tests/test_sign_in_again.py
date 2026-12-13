@@ -134,10 +134,12 @@ def prove_a_failed_connect_says_why():
 	saved = (cockpit.complete_oauth, dict(frappe.local.form_dict))
 	frappe.local.form_dict.update({"broker_code": "x", "nonce": "y"})
 	frappe.local.form_dict.pop("error", None)
+	mine, state = cockpit._connection()["settings"], f"{cockpit._OAUTH_STATE_PREFIX}y"
+	frappe.cache().set_value(state, mine, expires_in_sec=60)
 	try:
 		for label, answer, status in (
 			("refused", (None, refused), "connect=error"),
-			("accepted", (cockpit._connection()["settings"], None), "connect=success"),
+			("accepted", (mine, None), "connect=success"),
 		):
 			cockpit.complete_oauth = lambda *a, out=answer, **k: out
 			try:
@@ -146,12 +148,17 @@ def prove_a_failed_connect_says_why():
 				pass
 			res[f"{label}_returns_to_the_tab"] = status in (frappe.local.flags.redirect_location or "")
 			res[f"{label}_reason"] = cockpit.get_connection_status()["connect_error"] == answer[1]
+			# each company signs in on its own, so one company's refusal says nothing about another
+			res[f"{label}_is_about_this_company_only"] = not frappe.cache().get_value(
+				cockpit.connect_error_key("Another Company"))
+			res[f"{label}_opens_the_company_that_signed_in"] = "&company=" in frappe.local.flags.redirect_location
 	finally:
 		cockpit.complete_oauth = saved[0]
 		frappe.local.form_dict.clear()
 		frappe.local.form_dict.update(saved[1])
 		frappe.local.flags.redirect_location = None
-		frappe.cache().delete_value(cockpit.connect_error_key())
+		frappe.cache().delete_value(cockpit.connect_error_key(mine))
+		frappe.cache().delete_value(state)
 	source = (Path(cockpit.__file__).parent / "public/js/vat_cockpit.bundle.js").read_text()
 	res["the_tab_shows_it"] = "conn.connect_error ||" in source
 	return _done("FAILED CONNECT PROOF", res)

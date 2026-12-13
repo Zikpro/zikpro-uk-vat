@@ -30,6 +30,7 @@ _NOT_RUN = {
     "hmrc_smoke": "files to the HMRC sandbox; needs a connected site",
     "verify_2fa_live": "needs a served site and a real browser login",
     "walk_a11y": "needs a served site, a browser and axe-core; run by hand for a release",
+    "walk_companies": "needs a served site and a browser; run by hand for a release (see _two_company_site.py)",
 }
 
 

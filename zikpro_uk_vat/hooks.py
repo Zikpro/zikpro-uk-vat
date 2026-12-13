@@ -268,6 +268,10 @@ doc_events = {
         "on_submit": "zikpro_uk_vat.vat_ledger.record_invoice_accrual",
         "on_cancel": "zikpro_uk_vat.vat_ledger.clear_source_entries",
     },
+    "Journal Entry": {
+        "on_submit": "zikpro_uk_vat.vat_ledger.record_journal_realisation",
+        "on_cancel": "zikpro_uk_vat.vat_ledger.clear_source_entries",
+    },
     "Payment Entry": {
         "on_submit": [
             "zikpro_uk_vat.vat_ledger.record_payment_realisation",

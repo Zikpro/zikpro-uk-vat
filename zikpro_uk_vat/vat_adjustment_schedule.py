@@ -75,7 +75,7 @@ def reverse_bad_debt_on_recovery(payment_doc, method=None):
 	reclaimed VAT (HMRC Notice 700/18): generate a reversing VAT Adjustment (opposite
 	sign, same box, in the recovery period) and mark the schedule Reversed. Hooked on
 	Payment Entry on_submit. v1 handles FULL recovery (outstanding -> 0); proportional
-	partial recovery is a follow-up."""
+	partial recovery is a follow-up. restore_relief_on_payment_cancel undoes this."""
 	if payment_doc.doctype != "Payment Entry" or not frappe.db.exists("DocType", SCHEDULE):
 		return
 	for ref in payment_doc.get("references") or []:
@@ -92,22 +92,78 @@ def reverse_bad_debt_on_recovery(payment_doc, method=None):
 			s = _claim(name, "Claimed")
 			if not s:
 				continue
-			adj = frappe.new_doc(ADJUSTMENT)
-			adj.company = s.company
-			adj.posting_date = nowdate()
-			adj.adjustment_type = BAD_DEBT_RELIEF
-			adj.vat_box = s.vat_box
-			adj.amount = -flt(s.amount)  # repay the relief taken
-			adj.reason = f"Bad-debt relief repaid on recovery of {inv} (schedule {s.name})"
-			adj.notice_ref = "Notice 700/18"
-			adj.origin_doctype = SALES_INVOICE
-			adj.origin_name = inv
-			adj.insert(ignore_permissions=True)
-			adj.flags.ignore_permissions = True
-			adj.submit()
+			_post_relief(s, -flt(s.amount), f"Bad-debt relief repaid on recovery of {inv}")
 			frappe.db.set_value(SCHEDULE, s.name, "status", "Reversed", update_modified=False)
 	# No commit: this runs inside the payment's own submit. Committing here would keep half a
 	# payment if a later step failed (ERPNext v15 allows it; v16 ignores it).
+
+
+def _post_relief(sched, amount, reason):
+	"""Relief repaid (negative) or taken again (positive), dated today. The reason ends with the
+	schedule's name: that is how later_adjustments finds what followed the first claim."""
+	adj = frappe.new_doc(ADJUSTMENT)
+	adj.company = sched.company
+	adj.posting_date = nowdate()
+	adj.adjustment_type = BAD_DEBT_RELIEF
+	adj.vat_box = sched.vat_box
+	adj.amount = amount
+	adj.reason = f"{reason} (schedule {sched.name})"
+	adj.notice_ref = "Notice 700/18"
+	adj.origin_doctype = SALES_INVOICE
+	adj.origin_name = sched.reference_name
+	adj.insert(ignore_permissions=True)
+	adj.flags.ignore_permissions = True
+	adj.submit()
+
+
+def later_adjustments(sched):
+	"""Submitted adjustments posted after the first claim, newest first."""
+	return frappe.get_all(
+		ADJUSTMENT,
+		filters={"docstatus": 1, "company": sched.company, "origin_name": sched.reference_name,
+				 "reason": ["like", f"%(schedule {sched.name})"]},
+		fields=["name", "amount", "posting_date"],
+		order_by="creation desc",
+	)
+
+
+def _already_filed(company, date):
+	return frappe.db.exists("UK MTD VAT Return", {
+		"company": company, "docstatus": 1,
+		"period_start_date": ["<=", date], "period_end_date": [">=", date]})
+
+
+def restore_relief_on_payment_cancel(payment_doc, method=None):
+	"""A payment that triggered a repayment is cancelled (a bounced cheque): the sale is unpaid
+	again, so the relief stands again. Hooked on Payment Entry on_cancel.
+
+	If the repayment is not yet on a filed return it is cancelled. If it is, that return is left
+	as HMRC holds it and the relief is taken again in the current period."""
+	if payment_doc.doctype != "Payment Entry" or not frappe.db.exists("DocType", SCHEDULE):
+		return
+	invoices = {r.get("reference_name") for r in payment_doc.get("references") or []
+				if r.get("reference_doctype") == SALES_INVOICE and r.get("reference_name")}
+	for inv in sorted(invoices):
+		if flt(frappe.db.get_value(SALES_INVOICE, inv, "outstanding_amount")) <= 0:
+			continue  # still fully paid some other way
+		for name in frappe.get_all(
+			SCHEDULE,
+			filters={"docstatus": 1, "status": "Reversed", "schedule_type": BAD_DEBT_RELIEF, "reference_name": inv},
+			pluck="name",
+		):
+			s = _claim(name, "Reversed")
+			if not s:
+				continue
+			repaid = next((a for a in later_adjustments(s) if flt(a.amount) == -flt(s.amount)), None)
+			if repaid and _already_filed(s.company, repaid.posting_date):
+				_post_relief(s, flt(s.amount), f"Bad-debt relief taken again: payment of {inv} was cancelled")
+			elif repaid:
+				adj = frappe.get_doc(ADJUSTMENT, repaid.name)
+				adj.flags.ignore_permissions = True
+				adj.cancel()
+			# No repayment found: someone cancelled it by hand, so the relief already stands.
+			s.db_set("status", "Claimed", update_modified=False)
+	# No commit: this runs inside the payment's own cancel.
 
 
 # Capital Goods Scheme engine (_cgs_interval_adjustment / generate_cgs_schedule /

@@ -27,10 +27,12 @@ class VATAdjustmentSchedule(Document):
 			frappe.throw(frappe._(problem))
 
 	def on_cancel(self):
-		# Cancelling the plan reverses the adjustment it generated (which unwinds its
-		# effect on the boxes + clears its ledger event).
-		if self.generated_adjustment and frappe.db.exists("VAT Adjustment", self.generated_adjustment):
-			adj = frappe.get_doc("VAT Adjustment", self.generated_adjustment)
-			if adj.docstatus == 1:
-				adj.cancel()
+		# Cancelling the plan reverses every adjustment it produced (which unwinds their effect
+		# on the boxes + clears their ledger events): the first one, and any bad-debt relief since
+		# repaid or taken again. Leaving a repayment behind would understate Box 4.
+		from zikpro_uk_vat.vat_adjustment_schedule import later_adjustments
+		names = [a.name for a in later_adjustments(self)] if self.reference_name else []
+		for name in [*names, self.generated_adjustment]:
+			if name and frappe.db.get_value("VAT Adjustment", name, "docstatus") == 1:
+				frappe.get_doc("VAT Adjustment", name).cancel()
 		self.db_set("status", "Cancelled")

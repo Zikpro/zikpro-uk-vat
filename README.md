@@ -17,6 +17,8 @@ Purchase invoices already in your books and submitted straight to HMRC.
 - **Submit** the return with HMRC's legal declaration, and keep the receipt
 - **Fraud-Prevention Headers** as HMRC requires
 - **View** your VAT liabilities and payments as HMRC has them
+- **Several companies on one site** — choose the company at the top of the screen; each has its own
+  VAT number, HMRC sign-in, figures and returns. A VAT group's combined return is not supported.
 - A single **VAT cockpit** — prepare, drill from each box down to the exact invoice, file
 
 ## Requirements
@@ -30,6 +32,8 @@ from the Frappe Cloud Marketplace — that is the copy ZikPro supports for live 
 sandbox access to provision a test VAT number and try a full filing (nothing is sent to
 HMRC). **Production** files real returns and needs a vetted token. A production site must
 be a public HTTPS host so the fraud-prevention headers carry a real IP.
+
+**On your own server:** see [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md).
 
 ## HMRC Making Tax Digital
 This software connects to HMRC's MTD for VAT API. You remain responsible for the

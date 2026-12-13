@@ -32,17 +32,21 @@ def _invoice_vat_net(doc):
 		child, item_child, vtype = c.SALES_TAXES, f"{c.SALES_INVOICE} Item", c.OUTPUT_VAT
 	else:
 		child, item_child, vtype = c.PURCHASE_TAXES, f"{c.PURCHASE_INVOICE} Item", c.INPUT_VAT
-	accts = c.vat_accounts(vtype)
+	with c.working_on(doc.company):  # the invoice's own company's VAT accounts
+		accts, outside = c.vat_accounts(vtype), c._outside_scope_templates()
 	vat = c._vat_by_parent(child, doc.doctype, [doc.name], accts).get(doc.name, 0.0)
-	excluded = c._excluded_net_by_parent(
-		item_child, doc.doctype, [doc.name], c._outside_scope_templates()
-	).get(doc.name, 0.0)
+	excluded = c._excluded_net_by_parent(item_child, doc.doctype, [doc.name], outside).get(doc.name, 0.0)
 	net = flt(doc.get("base_net_total") or 0) - flt(excluded)
 	return flt(vat), flt(net)
 
 
 def _vat_box(doctype):
 	return "Box 1" if doctype == c.SALES_INVOICE else "Box 4"
+
+
+def _scheme_of(company):
+	with c.working_on(company):
+		return c._scheme()
 
 
 # ---- writers (hooked from doc_events) -------------------------------------
@@ -124,7 +128,7 @@ def record_return_filed(return_doc, from_date, to_date):
 def record_payment_realisation(doc, method=None):
 	"""Payment Entry on_submit -> Realised entries (CASH basis only): the paid
 	fraction of each allocated invoice's VAT/net. Idempotent for this payment."""
-	if doc.doctype != "Payment Entry" or c._scheme() != c.CASH:
+	if doc.doctype != "Payment Entry" or _scheme_of(doc.company) != c.CASH:
 		return
 	_clear_realised_for_payment(doc.name)  # idempotent for this payment
 	touched = set()
@@ -261,7 +265,7 @@ def compute_vat_status(source_doctype, source_name):
 	accrued = sum(flt(r.vat_amount) for r in rows if r.event_type == "Accrued")
 	realised = sum(flt(r.vat_amount) for r in rows if r.event_type == "Realised")
 	filed = "Filed" in types
-	if c._scheme() == c.CASH:
+	if _scheme_of(frappe.db.get_value(source_doctype, source_name, "company")) == c.CASH:
 		if not realised:
 			return "Not claimed"
 		# realised within a small tolerance of accrued => fully claimed

@@ -14,10 +14,14 @@ body.vat-cockpit-fullscreen .page-container { padding-top: 10px; }
 .vc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
 	gap: 16px; align-items: start; margin-top: 4px; }
 .vc-grid > .vc-card, .vc-grid > .vc-section, .vc-grid > .vc-note { max-width: none; margin-top: 0; }
-.vc-head { display: flex; align-items: center; justify-content: flex-start; gap: 18px;
+.vc-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 18px;
 	padding: 4px 2px 14px; border-bottom: 1px solid var(--border-color); margin-bottom: 16px; }
 .vc-title { font-size: 20px; font-weight: 700; color: var(--heading-color); }
 .vc-sub { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-left: 6px; }
+.vc-company { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; max-width: 100%; }
+.vc-company label { margin: 0; color: var(--text-muted); }
+.vc-company select { max-width: 340px; min-width: 0; flex: 1 1 auto; padding: 5px 8px; font-size: 13px;
+	border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); color: var(--text-color); }
 .vc-head-right { display: flex; align-items: center; gap: 10px; }
 .vc-badge { font-size: 11px; background: var(--bg-light-gray); color: var(--text-muted);
 	padding: 2px 8px; border-radius: 10px; }

@@ -33,6 +33,8 @@ sandbox access to provision a test VAT number and try a full filing (nothing is 
 HMRC). **Production** files real returns and needs a vetted token. A production site must
 be a public HTTPS host so the fraud-prevention headers carry a real IP.
 
+**On your own server:** see [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md).
+
 ## HMRC Making Tax Digital
 This software connects to HMRC's MTD for VAT API. You remain responsible for the
 accuracy of every return you submit. Figures are computed from the invoices in your

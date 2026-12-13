@@ -2,9 +2,9 @@
 
 For administrators who run their own Frappe and ERPNext. On Frappe Cloud none of this is needed.
 
-**You can file live from your own server, on the same terms as Frappe Cloud.** Live filing needs a
-production token from ZikPro: ask at info@zikpro.com before you plan around it. Sandbox testing works
-on any site, including a local one, and its token is automatic. The points below matter for live filing.
+**You can file live from your own server.** Live filing needs a production token from ZikPro and has a
+monthly charge for each company: ask at info@zikpro.com before you plan around it. Sandbox testing is
+free and works on any site, including a local one. The points below matter for live filing.
 
 ## What you need
 - Frappe and ERPNext, version 15 or 16, with the scheduler running.

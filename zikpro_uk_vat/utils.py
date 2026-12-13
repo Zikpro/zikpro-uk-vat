@@ -1,9 +1,6 @@
 import frappe
-import time
-from datetime import datetime
-from frappe.utils import now_datetime,add_to_date,get_traceback
-from frappe.twofactor import confirm_otp_token as original_confirm_otp_token
-from frappe import publish_realtime
+from datetime import datetime, timezone
+from frappe.twofactor import should_run_2fa
 
 CLIENT_INFO_CACHE = "uk_vat_client_info"
 
@@ -80,19 +77,6 @@ def update_client_info(screen_width, screen_height, color_depth, pixel_ratio, ti
 #     except Exception:
 #         frappe.log_error("on_login_handler Error", frappe.get_traceback())
 
-def set_default_client_info(doc, method):
-    """Fallback client info on login until the browser reports real values. Uses the
-    same keys the frozen header reads, with deliberately off-by-one values (1921x1081,
-    depth 25) so a fallback is DETECTABLE in the Gov-Client-Screens header rather than
-    indistinguishable from a real 1920x1080 device."""
-    if not frappe.session.data.get('client_info') and not frappe.cache().hget(CLIENT_INFO_CACHE, frappe.session.user):
-        _store_client_info({
-            'screen_width': 1921, 'screen_height': 1081, 'pixel_ratio': 1, 'color_depth': 25,
-            'width': 1921, 'height': 1081, 'scaling': 1,
-            'timezone_offset': -time.timezone // 3600,
-            'is_fallback': True,
-        })
-
 def get_client_info():
     """Retrieve stored client information"""
     return frappe.session.data.get('client_info', {})
@@ -111,41 +95,42 @@ def log_mfa_error(user, title, error_message):
     except Exception as e:
         frappe.logger().error(f"Failed to log MFA error: {e} | Original Error: {error_message}")
 
-def update_mfa_timestamp(user):
+def record_login_mfa(login_manager):
+    """`on_login` hook: record the multi-factor login HMRC's Gov-Client-Multi-Factor header reports.
+
+    The header (api.get_mfa_header) is built from this record, so it has to be true of the login
+    the user is working in. It is written only when Frappe has just checked a one-time code, and
+    cleared by any other login (2FA off, social login, impersonation), which would otherwise
+    inherit an older one. A failure here must not stop the user signing in: with no record, a
+    live filing is refused and the user is told to sign in again."""
+    user = login_manager.user
+    if not user or user == "Guest":
+        return
     try:
-        if not user or user == "Guest":
-            return
-
-        timestamp = now_datetime()
-
-        exists = frappe.db.exists("User MFA Timestamp", {"user": user})
-
-        if exists:
-            frappe.db.sql("""
-                UPDATE `tabUser MFA Timestamp`
-                SET last_login = %s, modified = %s
-                WHERE user = %s
-            """, (timestamp, timestamp, user))
-        else:
-            frappe.db.sql("""
-                INSERT INTO `tabUser MFA Timestamp`
-                (name, user, last_login, creation, modified)
-                VALUES (%s, %s, %s, %s, %s)
-            """, (frappe.generate_hash(10), user, timestamp, timestamp, timestamp))
-
-        # frappe.db.commit() - v16 handles transaction automatically
-        frappe.clear_cache(doctype="User MFA Timestamp")
-        frappe.clear_cache(user=user)
-
-        # Scope to the affected user's own sessions. A bare publish_realtime broadcasts to every
-        # connected user across all tenants (frappe-realtime-pick-room) — leaking who updated MFA
-        # and when; only this user's own UI needs to know their MFA timestamp changed.
-        frappe.publish_realtime('mfa_updated', {'user': user, 'timestamp': timestamp}, user=user)
-
+        frappe.db.delete("User MFA Timestamp", {"user": user})
+        if _one_time_code_was_checked(user):
+            update_mfa_timestamp(user)
     except Exception:
-        msg = f"User: {user}\nError: {frappe.get_traceback()}\nSQL: {frappe.db.last_query}"
-        frappe.log_error("MFA Update Failed", msg)
-        log_mfa_error(user, "MFA Update Failed", msg)
+        log_mfa_error(user, "MFA Update Failed", frappe.get_traceback())
+
+
+def _one_time_code_was_checked(user):
+    """Frappe's password login refuses a wrong code before it fires on_login, so on that route a
+    code plus 2FA being on for the user means it was confirmed. Other routes ignore the code."""
+    request = getattr(frappe.local, "request", None)
+    password_login = frappe.form_dict.get("cmd") == "login" or (
+        request and request.path == "/api/method/login"
+    )
+    return bool(password_login and frappe.form_dict.get("otp") and should_run_2fa(user))
+
+
+def update_mfa_timestamp(user):
+    """Store the time of a confirmed multi-factor login, in UTC: the header labels it "Z"."""
+    utc = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    frappe.db.delete("User MFA Timestamp", {"user": user})
+    frappe.get_doc({"doctype": "User MFA Timestamp", "user": user, "last_login": utc}).insert(
+        ignore_permissions=True
+    )
 
 # def patched_confirm_otp_token(login_manager):
 #     try:
@@ -217,30 +202,6 @@ def update_mfa_timestamp(user):
 
 #     except Exception:
 #         print("❌ MFA Patch Error:", get_traceback())
-
-# def create_initial_records():
-#     users = frappe.get_all("User", filters={"enabled": 1}, pluck="name")
-#     for user in users:
-#         update_mfa_timestamp(user)
-
-def create_initial_records():
-    """Create MFA timestamp records only for users that don't already exist."""
-    try:
-        # Get all enabled users
-        users = frappe.get_all("User", filters={"enabled": 1}, pluck="name")
-
-        for user in users:
-            exists = frappe.db.exists("User MFA Timestamp", {"user": user})
-            if not exists:  # Only create if record does not exist
-                update_mfa_timestamp(user)
-
-        # frappe.db.commit() - v16 handles transaction automatically
-
-    except Exception:
-        error_msg = f"Error creating initial MFA records:\n{frappe.get_traceback()}"
-        frappe.log_error(title="MFA Initial Record Creation Failed", message=error_msg)
-        log_mfa_error("SYSTEM", "MFA Initial Record Creation Failed", error_msg)
-
 
 def clear_user_cache(data):
     frappe.clear_cache(doctype="User MFA Timestamp")

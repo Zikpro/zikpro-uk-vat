@@ -12,24 +12,11 @@ extraction or cash-basis apportionment.
 import frappe
 
 from zikpro_uk_vat import cockpit as ck
+from zikpro_uk_vat.smoke import _fixtures as fx
 
-COMPANY = "Demo Company"
-VAT_ACCOUNT = "VAT - DC"
-PERIOD = ("2026-09-01", "2026-09-30")
-INV_DATE = "2026-09-15"
-PAY_DATE = "2026-09-20"
-
-
-def _tax_template(name, rate):
-	full = f"{name} - DC"
-	if frappe.db.exists("Item Tax Template", full):
-		return full
-	t = frappe.new_doc("Item Tax Template")
-	t.title = name
-	t.company = COMPANY
-	t.append("taxes", {"tax_type": VAT_ACCOUNT, "tax_rate": rate})
-	t.insert(ignore_permissions=True)
-	return t.name
+PERIOD = ("2017-09-01", "2017-09-30")
+INV_DATE = "2017-09-15"
+PAY_DATE = "2017-09-20"
 
 
 def _clean_period():
@@ -48,6 +35,13 @@ def _clean_period():
 
 
 def run():
+	try:
+		return _verify()
+	finally:
+		_clean_period()  # its invoice sits in a period other proofs calculate
+
+
+def _verify():
 	results = []
 	_clean_period()
 
@@ -56,25 +50,25 @@ def run():
 		results.append(ok)
 		print(f"[{'PASS' if ok else 'FAIL'}] {label}: got {got}, expected {expected}", flush=True)
 
-	std = _tax_template("VAT 20", 20)
-	red = _tax_template("VAT 5", 5)
-	zero = _tax_template("VAT 0", 0)
-	exempt = _tax_template("VAT Exempt", 0)
+	std = fx.tax_template("VAT 20", 20)
+	red = fx.tax_template("VAT 5", 5)
+	zero = fx.tax_template("VAT 0", 0)
+	exempt = fx.tax_template("VAT Exempt", 0)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
 
 	# One invoice, four VAT treatments:
 	#   1000 @20% = 200 VAT | 1000 @5% = 50 VAT | 500 zero-rated | 500 exempt
 	#   net 3000, VAT 250, gross 3250
 	si = frappe.new_doc("Sales Invoice")
-	si.company = COMPANY
-	si.customer = "Harbour Retail Ltd"
+	si.company = fx.company()
+	si.customer = fx.customer()
 	si.set_posting_time = 1
 	si.posting_date = INV_DATE
 	si.due_date = INV_DATE
 	for item_tax, rate_amount in ((std, 1000), (red, 1000), (zero, 500), (exempt, 500)):
-		si.append("items", {"item_code": "SVC-CONSULT", "qty": 1, "rate": rate_amount,
+		si.append("items", {"item_code": fx.item(item_tax), "qty": 1, "rate": rate_amount,
 		                    "item_tax_template": item_tax})
-	si.append("taxes", {"charge_type": "On Net Total", "account_head": VAT_ACCOUNT,
+	si.append("taxes", {"charge_type": "On Net Total", "account_head": fx.vat_account(),
 	                    "description": "VAT", "rate": 20})
 	si.insert(ignore_permissions=True)
 	si.submit()
@@ -116,3 +110,4 @@ def run():
 	frappe.db.set_value("VAT Settings", ck._connection()["settings"], "vat_accounting_scheme", ck.ACCRUAL)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
 	print(f"\n=== MIXED-RATE VERIFY: {sum(results)}/{len(results)} passed ===", flush=True)
+	return sum(results) == len(results)

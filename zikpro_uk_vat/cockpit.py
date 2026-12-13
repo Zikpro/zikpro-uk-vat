@@ -5,6 +5,8 @@ OAuth code) so the cockpit can evolve without touching HMRC-facing logic. All
 methods here are read-only or build a redirect URL; none change what HMRC receives.
 """
 
+import ipaddress
+import math
 import re
 import time
 import urllib.parse
@@ -127,13 +129,67 @@ def flag_environment_incoherence():
 def _two_factor_active(user):
 	"""True if two-factor auth is enabled for this user (System Settings + role rules). A live
 	filing requires it so the frozen Gov-Client-Multi-Factor header reflects a genuine MFA event
-	(every login is then a real 2FA event). Frappe still has no queryable 2FA timestamp, so this
-	uses Frappe's own enablement check rather than trusting the per-login timestamp store."""
+	(see _mfa_refusal, which also requires the recorded login)."""
 	try:
 		from frappe.twofactor import two_factor_is_enabled
 		return bool(two_factor_is_enabled(user=user))
 	except Exception:
 		return False
+
+
+def _mfa_refusal(c):
+	"""Why a PRODUCTION filing must wait, or None. HMRC's Gov-Client-Multi-Factor header reports
+	the user's multi-factor login, so both must be true: 2FA applies to this user, and this login
+	confirmed a code (utils.record_login_mfa). Called from _file_to_hmrc, so every filing path
+	meets it. Sandbox is left open so pilots do not need 2FA configured."""
+	if not _hmrc_production(c.get("settings")):
+		return None
+	user = frappe.session.user
+	if user == "Administrator":
+		# Frappe exempts Administrator from 2FA, so the generic advice below could
+		# never be satisfied from this account — a dead end, not a gate.
+		message = (
+			"Sign in as a named System Manager user to file this return. Frappe exempts "
+			"the Administrator account from Two-Factor Authentication, so a filing from "
+			"Administrator can never carry the multi-factor login record HMRC requires."
+		)
+	elif not _two_factor_active(user):
+		message = (
+			"Enable Two-Factor Authentication before filing. HMRC's fraud-prevention headers "
+			"require a genuine multi-factor authentication record — turn on 2FA in System "
+			"Settings for a role you hold, sign in again, then retry."
+		)
+	elif not frappe.db.exists("User MFA Timestamp", {"user": user}):
+		message = (
+			"Sign out, sign in again with your authentication code, then retry. HMRC requires "
+			"the time of your two-factor login, and this login did not record one."
+		)
+	else:
+		return None
+	return {"ok": False, "mfa_required": True, "message": message}
+
+
+def _browser_refusal(c):
+	"""Why a PRODUCTION filing must wait for the browser, or None. The approved header code falls
+	back to a made-up 1920x1080 screen and UTC when the page has not reported the real ones
+	(utils.update_client_info), and HMRC requires the real values."""
+	if not _hmrc_production(c.get("settings")) or frappe.session.data.get("client_info"):
+		return None
+	return {
+		"ok": False,
+		"browser_details_missing": True,
+		"message": (
+			"Reload this page, then retry. HMRC requires your screen and time-zone details with a "
+			"live filing, and your browser has not sent them yet."
+		),
+	}
+
+
+def _filing_refusal(c):
+	"""What stops THIS user filing live right now, or None. The filing chokepoint and the
+	readiness list both use it, so the screen says it before the button is pressed."""
+	return _mfa_refusal(c) or _browser_refusal(c)
+
 
 VAT_SETTINGS = "VAT Settings"
 GLOBAL_DEFAULTS = "Global Defaults"
@@ -412,12 +468,21 @@ def _orphaned_pro_schedules():
 	)
 
 
+# Endings that only ever resolve inside one machine or one office network.
+_LOCAL_HOST_ENDINGS = (".local", ".localhost", ".test", ".internal", ".lan")
+
+
 def _is_public_host():
 	"""True when this site is served on a public host (not localhost). Production filing needs a
 	public HTTPS host so the fraud-prevention headers carry a real client IP; sandbox is fine on
 	localhost (the tenant pulls tokens; the browser round-trip is the user's own machine)."""
 	url = (frappe.utils.get_url() or "").lower()
-	return not any(h in url for h in ("localhost", "127.0.0.1", "0.0.0.0", "://[::1]", ".local"))
+	host = urllib.parse.urlsplit(url if "://" in url else f"//{url}").hostname or ""
+	try:
+		return ipaddress.ip_address(host).is_global
+	except ValueError:
+		# A name, not an address. A name with no dot is a machine on the local network.
+		return "." in host and not host.endswith(_LOCAL_HOST_ENDINGS)
 
 
 def _readiness(c):
@@ -454,7 +519,17 @@ def _readiness(c):
 	rows.append({"key": "fph", "label": "Fraud-prevention headers",
 				 "status": ("ok" if public else "warn"),
 				 "detail": ("Checked automatically before each filing." if public
-							else "May be inaccurate on a local host; validated at filing.")})
+							else "They may be wrong on a local host, and a live filing is stopped if they are."
+							if is_prod
+							else "They may be wrong on a local host. A sandbox filing still goes ahead and shows "
+							"you what HMRC found; a live filing would be stopped.")})
+	if is_prod:
+		for key, label, refusal in (
+			("login", "Two-factor login", _mfa_refusal(c)),
+			("browser", "Browser details for HMRC", _browser_refusal(c)),
+		):
+			rows.append({"key": key, "label": label, "status": "bad" if refusal else "ok",
+						 "detail": refusal["message"] if refusal else ""})
 	return rows
 
 
@@ -1205,6 +1280,7 @@ def complete_oauth(code=None, state=None, broker_code=None, nonce=None):
 		d = frappe.get_doc(VAT_SETTINGS, settings_name)
 		d.access_token = None
 		d.refresh_token = None
+		d.flags.clear_stored_secrets = True
 		d.authorised_vrn = None
 		d.save(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
@@ -1244,6 +1320,7 @@ def _complete_oauth_broker(broker_code, nonce):
 		d = frappe.get_doc(VAT_SETTINGS, settings_name)
 		d.access_token = None
 		d.refresh_token = None
+		d.flags.clear_stored_secrets = True
 		d.authorised_vrn = None
 		d.save(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists connection/token/filing state around an external HMRC/broker call, or in the OAuth callback / scheduled job, where request auto-commit does not guarantee durability
@@ -1598,8 +1675,19 @@ def submit_return(period_key, from_date, to_date, finalised=False):
 	SECURITY: the 9-box figures are RECOMPUTED server-side from the period — the
 	client's numbers are never trusted. `finalised` must be true (the legal
 	declaration). Payload uses HMRC's field names mapped from our boxes.
+
+	This one-shot route skips the separate approver, so it is for a System Manager only (a
+	business run by one person). A Preparer uses prepare_return → approve_and_submit.
 	"""
 	_require("write")
+	if "System Manager" not in frappe.get_roles():
+		frappe.throw(
+			frappe._(
+				"Only a System Manager can file a VAT return directly. Use Prepare & send for "
+				"approval, so that a different user approves and files it."
+			),
+			frappe.PermissionError,
+		)
 	if isinstance(finalised, str):
 		finalised = finalised.lower() in ("1", "true", "yes")
 	if not finalised:
@@ -1648,7 +1736,8 @@ def submit_return(period_key, from_date, to_date, finalised=False):
 		return res
 	receipt = res["receipt"]
 	record = _record_submission(c, period_key, from_date, to_date, b, receipt)
-	return {"ok": True, "receipt": receipt, "boxes": b, "record": record}
+	return {"ok": True, "receipt": receipt, "boxes": b, "record": record,
+			"header_warning": res.get("header_warning")}
 
 
 def _hmrc_return_payload(period_key, b):
@@ -1672,15 +1761,29 @@ def _hmrc_return_payload(period_key, b):
 
 def _file_to_hmrc(c, period_key, b):
 	"""POST the 9 boxes to HMRC and normalise the response. Shared by the one-shot
-	submit_return and the approver flow. Returns {ok, receipt} or {ok:False, ...}."""
+	submit_return and the approver flow. Returns {ok, receipt, header_warning} or
+	{ok:False, ...}."""
+	refusal = _filing_refusal(c)
+	if refusal:
+		return refusal
 	# A2 GATE, enforced at the CHOKEPOINT so no filing path can bypass it (previously only
 	# approve_and_submit gated; submit_return reached HMRC without it). Validate the
 	# fraud-prevention headers against HMRC's validator before the POST: BLOCK on
 	# HMRC-reported header errors so inaccurate FPH never reach HMRC under the shared broker
 	# application; fail-OPEN (logged) if the validator itself is unavailable, so a validator/
 	# HMRC outage does not halt all filing (HMRC still monitors FPH on the real submission).
+	# SANDBOX only warns: someone trying the app on their own machine has no public address for
+	# the headers to carry, and a test filing reaches no taxpayer's record. _hmrc_production also
+	# chooses the address the return is posted to, so this can never let a live filing through.
 	verdict, detail = _fph_gate(c["settings"])
-	if verdict == "invalid":
+	header_warning = ""
+	if verdict == "invalid" and not _hmrc_production(c["settings"]):
+		header_warning = (
+			"HMRC found problems with the fraud-prevention headers this site sent. This test filing went "
+			"ahead, but a live filing would be stopped. Before filing live, use a public HTTPS address for "
+			"this site. " + detail
+		)
+	elif verdict == "invalid":
 		return {
 			"ok": False,
 			"fph_blocked": True,
@@ -1706,7 +1809,7 @@ def _file_to_hmrc(c, period_key, b):
 			# Receipt-Signature is DEPRECATED by HMRC ("DO NOT USE") — not stored.
 			"correlation_id": resp.headers.get("X-CorrelationId"),
 		}
-		return {"ok": True, "receipt": receipt}
+		return {"ok": True, "receipt": receipt, "header_warning": header_warning}
 	frappe.log_error(f"[cockpit] submit {resp.status_code}: {resp.text[:500]}", _LOG_DASHBOARD)
 	# HMRC wraps the useful detail in errors[] — the top-level message is just
 	# "Business validation error", which tells the user nothing.
@@ -1747,6 +1850,7 @@ def _record_submission(conn, period_key, from_date, to_date, boxes, receipt):
 	"""
 	try:
 		doc = frappe.new_doc(UK_MTD_VAT_RETURN)
+		doc.flags.written_by_cockpit = True
 		doc.company = conn.get("company")
 		doc.vrn = conn.get("vrn")
 		doc.reference_key = period_key
@@ -1845,6 +1949,7 @@ def prepare_return(period_key, from_date, to_date):
 	b = fig["boxes"]
 	draft_name = frappe.db.get_value(UK_MTD_VAT_RETURN, {"reference_key": period_key, "docstatus": 0}, "name")
 	doc = frappe.get_doc(UK_MTD_VAT_RETURN, draft_name) if draft_name else frappe.new_doc(UK_MTD_VAT_RETURN)
+	doc.flags.written_by_cockpit = True
 	doc.company = c["company"]
 	doc.vrn = c["vrn"]
 	doc.reference_key = period_key
@@ -1907,7 +2012,7 @@ def _fph_gate(settings_name):
 	"""A2 pre-submit gate: validate the fraud-prevention headers this site would send against
 	HMRC's validator. Returns (verdict, detail) where verdict is:
 	  'valid'       → headers pass, filing allowed;
-	  'invalid'     → HMRC reported header ERRORS → BLOCK the filing;
+	  'invalid'     → HMRC reported header ERRORS → BLOCK a live filing, warn on a sandbox one;
 	  'unavailable' → could not validate (no app token / validator unreachable) → fail-OPEN with
 	                  a logged warning (a validator/HMRC outage must not halt all filing; HMRC
 	                  still monitors FPH on the real submission)."""
@@ -1933,7 +2038,12 @@ def _fph_gate(settings_name):
 	errors = body.get("errors") or []
 	if resp.status_code == 200 and (body.get("code") == "VALID_HEADERS" or not errors):
 		return "valid", "VALID_HEADERS"
-	return "invalid", f"{body.get('code') or resp.status_code}: {errors or body}"
+	# Name the header and say what HMRC said about it, rather than printing the raw reply.
+	found = "; ".join(
+		": ".join(p for p in (", ".join(e.get("headers") or []), e.get("message") or e.get("code")) if p)
+		for e in errors
+	)
+	return "invalid", f"HMRC said: {found or body.get('message') or body.get('code') or resp.status_code}"
 
 
 @frappe.whitelist()
@@ -1969,18 +2079,6 @@ def approve_and_submit(return_name, finalised=False):
 	c = _connection()
 	if not c["connected"]:
 		return {"ok": False, "message": _MSG_NOT_CONNECTED}
-	# 2FA gate (PRODUCTION filings only): HMRC's Gov-Client-Multi-Factor header must reflect a
-	# genuine MFA event. Requiring 2FA at the point of filing makes that header truthful by
-	# construction (every login is a real MFA event) — without editing the frozen FPH code.
-	# Sandbox is left open so testing/pilots don't need 2FA configured.
-	if _hmrc_production(c["settings"]) and not _two_factor_active(frappe.session.user):
-		return {
-			"ok": False,
-			"mfa_required": True,
-			"message": "Enable Two-Factor Authentication before filing. HMRC's fraud-prevention "
-			"headers require a genuine multi-factor authentication record — turn on 2FA in System "
-			"Settings, sign in again, then retry.",
-		}
 	period_key = doc.reference_key
 	from_date, to_date = str(doc.period_start_date), str(doc.period_end_date)
 	already = get_return(period_key)
@@ -2004,6 +2102,7 @@ def approve_and_submit(return_name, finalised=False):
 		return res
 	receipt = res["receipt"]
 	try:
+		doc.flags.written_by_cockpit = True
 		_apply_boxes(doc, b)
 		doc.submitted_payload = frappe.as_json(_hmrc_return_payload(period_key, b))
 		_apply_receipt(doc, receipt)
@@ -2019,7 +2118,8 @@ def approve_and_submit(return_name, finalised=False):
 			f"[cockpit] filed at HMRC but finalising draft failed for {return_name}: {e}",
 			_LOG_DASHBOARD,
 		)
-	return {"ok": True, "receipt": receipt, "boxes": b, "record": doc.name}
+	return {"ok": True, "receipt": receipt, "boxes": b, "record": doc.name,
+			"header_warning": res.get("header_warning")}
 
 
 @frappe.whitelist()
@@ -2240,6 +2340,16 @@ def _r0(v):
 	return int(Decimal(str(v or 0)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _vat_boxes(box1, box2, box4):
+	"""Boxes 1-5 as HMRC checks them: Box 3 and Box 5 are worked out from the pence actually
+	sent, not from unrounded values. Part-payments (Notice 731) leave fractions of a penny, and
+	rounding each box on its own then breaks HMRC's VAT_TOTAL_VALUE / VAT_NET_VALUE rules by 1p,
+	which rejects the whole return."""
+	box1, box2, box4 = _r2(box1), _r2(box2), _r2(box4)
+	box3 = _r2(box1 + box2)
+	return {"box1": box1, "box2": box2, "box3": box3, "box4": box4, "box5": _r2(abs(box3 - box4))}
+
+
 def compute_boxes(sales, purchases, eu=None, reverse_charge=None):
 	"""Pure 9-box calculation — the keystone. `sales`/`purchases` are lists of
 	{"net": float, "vat": float} (credit notes already carry NEGATIVE net & vat).
@@ -2262,14 +2372,8 @@ def compute_boxes(sales, purchases, eu=None, reverse_charge=None):
 	box4 = sum(p["vat"] for p in purchases) + rc # VAT reclaimed on purchases (+ reverse-charge input)
 	box6 = sum(s["net"] for s in sales)          # total value of sales ex-VAT
 	box7 = sum(p["net"] for p in purchases)      # total value of purchases ex-VAT
-	box3 = box1 + box2                           # total VAT due
-	box5 = abs(box3 - box4)                      # net VAT — ABSOLUTE
 	return {
-		"box1": _r2(box1),
-		"box2": _r2(box2),
-		"box3": _r2(box3),
-		"box4": _r2(box4),
-		"box5": _r2(box5),
+		**_vat_boxes(box1, box2, box4),
 		"box6": _r0(box6),
 		"box7": _r0(box7),
 		"box8": _r0(eu.get("box8", 0)),
@@ -2306,10 +2410,8 @@ def _apply_adjustments(boxes, from_date, to_date):
 			continue
 		key = "box" + a.vat_box.split()[1]  # "Box 4" -> "box4"; amount is the box delta
 		b[key] = b.get(key, 0.0) + float(a.amount or 0)
-	b["box3"] = b["box1"] + b["box2"]
-	b["box5"] = abs(b["box3"] - b["box4"])
-	out = {k: (_r2(v) if k in _VAT_BOX_KEYS else _r0(v)) for k, v in b.items()}
-	return out, adjs
+	out = {k: _r0(v) for k, v in b.items() if k not in _VAT_BOX_KEYS}
+	return {**_vat_boxes(b["box1"], b["box2"], b["box4"]), **out}, adjs
 
 
 def _origin_state(origin_doctype, origin_name):
@@ -2830,8 +2932,7 @@ def _flat_rate_figures(from_date, to_date):
 	gross = _frs_gross_turnover(from_date, to_date, company)
 	box1 = gross * pct / 100.0
 	boxes = {
-		"box1": _r2(box1), "box2": _r2(0), "box3": _r2(box1), "box4": _r2(0),
-		"box5": _r2(box1), "box6": _r0(gross), "box7": _r0(0), "box8": _r0(0), "box9": _r0(0),
+		**_vat_boxes(box1, 0, 0), "box6": _r0(gross), "box7": _r0(0), "box8": _r0(0), "box9": _r0(0),
 	}
 	boxes, adjustments = _apply_adjustments(boxes, from_date, to_date)
 	warnings, blocking = [], False
@@ -2988,6 +3089,21 @@ def list_adjustments(from_date, to_date):
 	return {"ok": True, "rows": rows}
 
 
+# HMRC's own ceiling for net VAT due (VAT API, VAT_NET_VALUE). It also fits our columns.
+_MAX_VAT_AMOUNT = 99_999_999_999.99
+
+
+def amount_problem(amount):
+	"""Why an adjustment amount cannot be used, or None. Shared by the cockpit and both DocTypes."""
+	if not math.isfinite(amount or 0):
+		return "Amount must be a number."
+	if not amount:
+		return "Adjustment amount cannot be zero."
+	if abs(amount) > _MAX_VAT_AMOUNT:
+		return f"Amount {amount:,.2f} is too large. HMRC accepts up to {_MAX_VAT_AMOUNT:,.2f}."
+	return None
+
+
 def _validate_adjustment(company, adjustment_type, vat_box, amount, reason):
 	"""Return (amount|None, error-dict|None) for a proposed adjustment (CH-lean)."""
 	if not company:
@@ -3000,8 +3116,9 @@ def _validate_adjustment(company, adjustment_type, vat_box, amount, reason):
 		amount = float(amount)
 	except (TypeError, ValueError):
 		return None, {"ok": False, "message": "Amount must be a number."}
-	if not amount:
-		return None, {"ok": False, "message": "Adjustment amount cannot be zero."}
+	problem = amount_problem(amount)
+	if problem:
+		return None, {"ok": False, "message": problem}
 	if not (reason or "").strip():
 		return None, {"ok": False, "message": "A reason is required for the audit trail."}
 	return amount, None

@@ -19,8 +19,12 @@ _SN = "__selfreg_guard_settings__"
 def _mk_settings(**vals):
 	if frappe.db.exists("VAT Settings", _SN):
 		frappe.delete_doc("VAT Settings", _SN, force=True, ignore_permissions=True)
+	# VAT Settings is named by its company, so the throwaway record needs a throwaway company.
+	if not frappe.db.exists("Company", _SN):
+		frappe.get_doc({"doctype": "Company", "name": _SN, "company_name": _SN, "abbr": "ZZSRG",
+						"default_currency": "GBP", "country": "United Kingdom"}).db_insert()
 	d = frappe.new_doc("VAT Settings")
-	d.name = _SN
+	d.company = _SN
 	d.billing_contact = "ci@example.com"  # mandatory; a later doc.save() must not trip on it
 	for k, v in vals.items():
 		setattr(d, k, v)
@@ -80,6 +84,7 @@ def run():
 		ck._broker_call = orig
 		if frappe.db.exists("VAT Settings", _SN):
 			frappe.delete_doc("VAT Settings", _SN, force=True, ignore_permissions=True)
+			frappe.db.delete("Company", {"name": _SN})
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
 
 	passed = sum(1 for r in results if r)

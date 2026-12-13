@@ -7,8 +7,26 @@ from frappe.model.document import Document
 
 
 class VATSettings(Document):
+	def before_validate(self):
+		self._keep_untouched_secrets()
+
 	def validate(self):
 		self._validate_broker_config()
+
+	def _keep_untouched_secrets(self):
+		"""Frappe deletes a stored password when a save arrives with that field blank, and a save
+		through the API that leaves the field out looks exactly like that. Here it would silently
+		disconnect the business from HMRC. A deliberate clear sets flags.clear_stored_secrets."""
+		if self.is_new() or self.flags.clear_stored_secrets:
+			return
+		auth = frappe.qb.Table("__Auth")  # presence only: decrypting can fail on a restored site
+		stored = (
+			frappe.qb.from_(auth).select(auth.fieldname)
+			.where((auth.doctype == self.doctype) & (auth.name == self.name) & (auth.encrypted == 1))
+		).run(pluck=True)
+		for df in self.meta.get("fields", {"fieldtype": "Password"}):
+			if not self.get(df.fieldname) and df.fieldname in stored:
+				self.set(df.fieldname, "*" * 8)  # Frappe's own mask: "keep what is stored"
 
 	def _validate_broker_config(self):
 		"""BSW-5 / B49: when broker mode is on, the broker connection must be complete.

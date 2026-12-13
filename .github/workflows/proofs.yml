@@ -1,7 +1,8 @@
 name: UK VAT (base) — proof suite
 
-# Spins up a stable Frappe/ERPNext v15 bench on a fresh site, installs this app,
-# migrates, and runs the executable proof suite. Fails on any red check.
+# Spins up a Frappe/ERPNext bench on a fresh site for each version the marketplace
+# listing offers (v15 and v16), installs this app, migrates, and runs the executable
+# proof suite, the unittest classes and the verify_* scripts. Fails on any red check.
 # Bootstrap order is deliberate (see the sibling Pro repo's hard-won lessons):
 # fetch erpnext FIRST, then copy + pip-install THIS app, then register it in
 # sites/apps.txt on its own line — else the erpnext build can't import it, or
@@ -19,7 +20,15 @@ concurrency:
 
 jobs:
   proofs:
-    runs-on: ubuntu-22.04
+    name: proofs (Frappe v${{ matrix.frappe }})
+    # Runners are pinned: ubuntu-latest has no wkhtmltopdf package.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false   # a v16 failure must not hide the v15 result, or the reverse
+      matrix:
+        include:
+          - {frappe: "15", os: ubuntu-22.04, python: "3.11", node: "18"}
+          - {frappe: "16", os: ubuntu-24.04, python: "3.14", node: "24"}   # v16 requires both
 
     services:
       mariadb:
@@ -47,12 +56,13 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
 
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "18"
+          node-version: ${{ matrix.node }}
 
       - name: Install system + bench deps
         run: |
@@ -76,10 +86,10 @@ jobs:
             SET GLOBAL collation_server = 'utf8mb4_unicode_ci';
             SET GLOBAL innodb_read_only_compressed = OFF;"
 
-      - name: Init bench (Frappe v15, stable)
+      - name: Init bench (Frappe v${{ matrix.frappe }})
         run: |
           cd ~
-          bench init --skip-redis-config-generation --frappe-branch version-15 frappe-bench
+          bench init --skip-redis-config-generation --frappe-branch version-${{ matrix.frappe }} frappe-bench
 
       - name: Get app dependencies (ERPNext) + install this app
         run: |
@@ -87,7 +97,7 @@ jobs:
           # Fetch erpnext FIRST (bench holds only frappe): get-app ends with
           # `bench build --app erpnext`, which imports every app in apps/. Our app
           # must NOT be there un-installed or that build dies.
-          bench get-app --branch version-15 erpnext
+          bench get-app --branch version-${{ matrix.frappe }} erpnext
           # Now add our app, pip-install it, and register it on its own line in
           # sites/apps.txt (a manual cp doesn't; and apps.txt may lack a trailing newline).
           cp -r $GITHUB_WORKSPACE/apps/zikpro_uk_vat apps/zikpro_uk_vat

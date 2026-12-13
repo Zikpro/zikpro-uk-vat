@@ -50,9 +50,13 @@ def run():
 	check("private file on VAT Settings is allowed", int(f2.is_private) == 1)
 
 	# 3. A public file on an UNRELATED doctype is untouched (no over-reach).
-	f3 = _mk("ToDo", None, is_private=0)
+	# It needs a real record: Frappe refuses an attachment that names no document.
+	todo = frappe.get_doc({"doctype": "ToDo", "description": TAG}).insert(ignore_permissions=True)
+	f3 = _mk("ToDo", todo.name, is_private=0)
 	check("public file on unrelated doctype allowed (is_private=0)", int(f3.is_private) == 0)
 
 	_clean()
+	frappe.delete_doc("ToDo", todo.name, force=True, ignore_permissions=True)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
 	print(f"\n=== FILE-PRIVACY (P1-4/FL-02) PROOF: {sum(results)}/{len(results)} passed ===", flush=True)
 	return sum(results) == len(results)

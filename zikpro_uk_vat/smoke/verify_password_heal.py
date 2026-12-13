@@ -9,14 +9,14 @@ tolerates it.
 import frappe
 
 from zikpro_uk_vat import cockpit as ck
+from zikpro_uk_vat.smoke import _fixtures as fx
 
-COMPANY = "Demo Company"
 
 
 def _settings():
-	name = frappe.db.get_value(ck.VAT_SETTINGS, {"company": COMPANY}, "name")
+	name = frappe.db.get_value(ck.VAT_SETTINGS, {"company": fx.company()}, "name")
 	if not name:
-		d = frappe.get_doc({"doctype": ck.VAT_SETTINGS, "company": COMPANY})
+		d = frappe.get_doc({"doctype": ck.VAT_SETTINGS, "company": fx.company()})
 		d.insert(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- dev smoke/verify harness run via `bench execute` (never a request path, not shipped runtime); bench-execute does not auto-commit, so fixtures/results must be committed to be readable
 		name = d.name
@@ -68,7 +68,7 @@ def run():
 
 	# 4. _connection still reports state without raising (UI gate stays usable).
 	try:
-		c = ck._connection(COMPANY)
+		c = ck._connection(fx.company())
 		check("_connection returns state without raising", isinstance(c, dict) and "state" in c)
 	except Exception:
 		check("_connection returns state without raising", False)

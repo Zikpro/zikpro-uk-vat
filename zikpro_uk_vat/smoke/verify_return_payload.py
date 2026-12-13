@@ -41,9 +41,10 @@ def run():
 	# 2. Build a filed return carrying the snapshot; submit; confirm it persists and round-trips.
 	_clean()
 	ret = frappe.new_doc("UK MTD VAT Return")
+	ret.flags.written_by_cockpit = True  # stands in for a cockpit filing
 	ret.vrn = "193054661"; ret.reference_key = REF
 	ret.period_start_date = "2026-01-01"; ret.period_end_date = "2026-03-31"; ret.due_date = "2026-05-07"
-	ret.company = "Demo Company"
+	ret.company = ck._connection()["company"]
 	ck._apply_boxes(ret, boxes)
 	ret.form_bundle_number = "PAYLOAD-BUNDLE-1"  # P0-2 guard needs the HMRC receipt
 	ret.submitted_payload = frappe.as_json(ck._hmrc_return_payload(ret.reference_key, boxes))

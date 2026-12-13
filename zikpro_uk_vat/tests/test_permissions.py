@@ -364,6 +364,7 @@ def prove_whitelist_gate():
 		"get_authorize_url", "get_obligations", "submit_return", "get_return",
 		"prepare_return", "calculation_notes", "validate_fraud_headers", "reconcile_period",
 		"create_adjustment", "list_adjustments", "run_schedule_generation",
+		"confirm_adjustment", "confirm_schedule", "cancel_adjustment", "cancel_schedule",
 	]
 	for name in endpoints:
 		fn = getattr(_c, name, None)
@@ -371,7 +372,7 @@ def prove_whitelist_gate():
 
 	# internal helpers must stay private
 	helpers = ["_flat_rate_pct", "_flat_rate_figures", "_cash_basis_figures",
-			   "_apply_scheme_change", "_cash_excluded_side", "_require"]
+			   "_apply_scheme_change", "_cash_excluded_side", "_require", "post_or_hold", "_confirm", "_remove"]
 	for name in helpers:
 		fn = getattr(_c, name, None)
 		res[f"private:{name}"] = bool(fn) and fn not in frappe.whitelisted

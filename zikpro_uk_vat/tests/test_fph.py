@@ -10,6 +10,8 @@ capture JS; api.py stays byte-frozen. Run:
   bench execute zikpro_uk_vat.tests.test_fph.prove_fph
 """
 
+from urllib.parse import quote
+
 import frappe
 
 from zikpro_uk_vat import api, cockpit, utils
@@ -59,6 +61,15 @@ def prove_fph():
 		res["sandbox_does_not_wait"] = cockpit._browser_refusal({"settings": None}) is None
 	finally:
 		cockpit._hmrc_production = real
+
+	# The approved Gov-Client-User-IDs is name, email and user id. Building it used to fail on a
+	# role lookup User does not have, and wrote an Error Log row for every call to HMRC.
+	doc = frappe.get_doc("User", user)
+	logged = frappe.db.count("Error Log")
+	sent = api.get_fraud_prevention_headers().get("Gov-Client-User-IDs")
+	res["user_ids_as_approved"] = sent == (
+		f"username={quote(doc.full_name)}&email={quote(doc.email)}&user_id={quote(doc.name)}")
+	res["headers_log_no_error"] = frappe.db.count("Error Log") == logged
 
 	frappe.cache().hdel(utils.CLIENT_INFO_CACHE, user)
 	frappe.session.data.pop("client_info", None)

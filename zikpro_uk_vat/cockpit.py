@@ -149,12 +149,10 @@ def _mfa_refusal(c):
 		return None
 	user = frappe.session.user
 	if user == "Administrator":
-		# Frappe exempts Administrator from 2FA, so the generic advice below could
-		# never be satisfied from this account — a dead end, not a gate.
+		# A shared account does not say who filed. (Frappe does ask Administrator for a code.)
 		message = (
-			"Sign in as a named System Manager user to file this return. Frappe exempts "
-			"the Administrator account from Two-Factor Authentication, so a filing from "
-			"Administrator can never carry the multi-factor login record HMRC requires."
+			"Sign in as a named System Manager user to file this return. Administrator is a "
+			"shared account, so the filing would not show which person filed it."
 		)
 	elif not _two_factor_active(user):
 		message = (
@@ -447,6 +445,10 @@ def _hmrc_error(resp, vrn=None):
 	return f"HMRC returned {resp.status_code}."
 
 
+def _sign_in_expired_key(settings_name):
+	return f"uk_vat_sign_in_expired:{settings_name}"
+
+
 def _connection(company=None):
 	"""Single source of truth for connection state — column-safe.
 
@@ -481,8 +483,13 @@ def _connection(company=None):
 	vrn_mismatch = bool(has_token and authorised_vrn and vrn and authorised_vrn != vrn)
 
 	connected = has_token and not vrn_mismatch
+	# HMRC refused the last call and the sign-in could not be renewed (see _sandbox_request).
+	# `connected` stays true so the next call still tries: it clears this if the refusal has passed.
+	sign_in_expired = bool(connected and frappe.cache().get_value(_sign_in_expired_key(settings_name), expires=True))
 	if vrn_mismatch:
 		state = "Re-authorisation needed"
+	elif sign_in_expired:
+		state = "Sign-in expired"
 	elif has_token:
 		state = "Connected"
 	elif not settings_name or not client_configured:
@@ -500,6 +507,7 @@ def _connection(company=None):
 		"state": state,
 		"authorised_vrn": authorised_vrn or None,
 		"vrn_mismatch": vrn_mismatch,
+		"sign_in_expired": sign_in_expired,
 		"redirect_url": redirect_url or None,
 	}
 
@@ -525,6 +533,7 @@ def get_dashboard_data():
 		"connected": c["connected"],
 		"authorised_vrn": c["authorised_vrn"],
 		"vrn_mismatch": c["vrn_mismatch"],
+		"sign_in_expired": c["sign_in_expired"],
 		"client_configured": c["client_configured"],
 		"broker_only": True,
 		"signup_token_set": signup_set,
@@ -586,7 +595,10 @@ def _readiness(c):
 	is_prod = env == "Production"
 	public = _is_public_host()
 	rows = []
-	if c.get("connected"):
+	if c.get("sign_in_expired"):
+		rows.append({"key": "connection", "label": "HMRC sign-in expired", "status": "bad",
+					 "detail": "Press Connect to HMRC to sign in again."})
+	elif c.get("connected"):
 		rows.append({"key": "connection", "label": "Connected to HMRC", "status": "ok", "detail": ""})
 	elif c.get("vrn_mismatch"):
 		rows.append({"key": "connection", "label": "Re-authorisation needed", "status": "bad",
@@ -1221,7 +1233,7 @@ def _broker_call(broker_url, endpoint, payload):
 		return {}
 	if resp.status_code != 200:
 		frappe.log_error(f"[cockpit] broker {endpoint} {resp.status_code}: {resp.text[:300]}", _LOG_DASHBOARD)
-		return {}
+		return {"refused": True} if resp.status_code == 403 else {}
 	return resp.json().get("message") or {}
 
 
@@ -1305,6 +1317,16 @@ def get_authorize_url():
 		frappe.cache().set_value(f"{_OAUTH_STATE_PREFIX}{nonce}", c["settings"], expires_in_sec=600)
 		r = _broker_call(broker_url, "authorize", {
 			"tenant_id": tenant_id, "nonce": nonce, "sig": _broker_sig(secret, f"{tenant_id}|{nonce}")})
+		if r.get("refused"):
+			# The broker answered: it does not know this site, or has stopped it. Trying again cannot help.
+			if _hmrc_environment(c["settings"]) == "Production":
+				return {"ok": False, "message": (
+					"The ZikPro broker did not accept this site. Please contact info@zikpro.com."
+				)}
+			return {"ok": False, "message": (
+				"The ZikPro test broker no longer knows this site. Press Get sandbox access below for a "
+				"new test VAT number and sign-in, then Connect to HMRC."
+			)}
 		if not r.get("ok") or not r.get("authorize_url"):
 			# _broker_call returns {} when the broker is unreachable/errored (it logs the detail).
 			# Say so plainly instead of blaming the user's settings — the usual cause is a transient
@@ -1624,6 +1646,12 @@ def _sandbox_request(method, settings_name, endpoint, *, params=None, json_data=
 		time.sleep(min(wait or (2 ** retries), 10))  # honour Retry-After, else backoff
 		retries += 1
 		resp = _send()
+	# Still refused after a renewal: the Connect screen must say so and offer to sign in again.
+	expired_key = _sign_in_expired_key(settings_name)
+	if resp.status_code == 401:
+		frappe.cache().set_value(expired_key, 1, expires_in_sec=7 * 86400)
+	else:
+		frappe.cache().delete_value(expired_key)
 	_log_hmrc_call(method, endpoint, settings_name, resp, t0)  # A2-1 masked audit trail
 	return resp
 
@@ -1734,7 +1762,7 @@ def get_obligations(status=None):
 		"ok": False,
 		"reason": "hmrc_error",
 		"message": _hmrc_error(resp, c["vrn"]),
-		"auth_error": _hmrc_code(resp) in _HMRC_AUTH_ERRORS,
+		"auth_error": resp.status_code == 401 or _hmrc_code(resp) in _HMRC_AUTH_ERRORS,
 	}
 
 
@@ -1802,7 +1830,7 @@ def _dated_list(endpoint_suffix, list_key, log_label):
 		"ok": False,
 		"reason": "hmrc_error",
 		"message": _hmrc_error(resp, c["vrn"]),
-		"auth_error": _hmrc_code(resp) in _HMRC_AUTH_ERRORS,
+		"auth_error": resp.status_code == 401 or _hmrc_code(resp) in _HMRC_AUTH_ERRORS,
 	}
 
 

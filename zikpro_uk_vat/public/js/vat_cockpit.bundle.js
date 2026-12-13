@@ -1043,7 +1043,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 						<div class="vc-card">
 							<div class="vc-row">
 								<span class="vc-k">HMRC connection</span>
-								<span :class="['vc-status', conn.connected ? 'ok' : (conn.vrn_mismatch ? 'warn-pill' : 'off')]">{{ conn.state }}</span>
+								<span :class="['vc-status', (conn.connected && !conn.sign_in_expired) ? 'ok' : ((conn.vrn_mismatch || conn.sign_in_expired) ? 'warn-pill' : 'off')]">{{ conn.state }}</span>
 							</div>
 							<div class="vc-row"><span class="vc-k">Company</span><span>{{ conn.company || '—' }}</span></div>
 							<div class="vc-row"><span class="vc-k">VAT registration no.</span><span>{{ conn.vrn || 'Not set' }}</span></div>
@@ -1084,24 +1084,29 @@ window.mount_vat_cockpit = function (el, start = {}) {
 						</div>
 
 						<div class="vc-actions">
-							<button v-if="!conn.connected" class="vc-btn primary"
+							<button :class="['vc-btn', { primary: !conn.connected || conn.sign_in_expired }]"
 								:disabled="connBusy || !conn.can_connect"
 								@click="startConnect">
-								{{ connBusy ? 'Starting…' : 'Connect to HMRC' }}
+								{{ connBusy ? 'Starting…' : ((conn.connected && !conn.sign_in_expired) ? 'Sign in to HMRC again' : 'Connect to HMRC') }}
 							</button>
 							<button class="vc-btn" :disabled="connLoading" @click="loadConnection">Refresh status</button>
 							<button class="vc-btn" @click="active = 'settings'">VAT Settings</button>
 						</div>
 
-						<div v-if="(conn.environment || 'Sandbox') !== 'Production' && !conn.connected" class="vc-card" style="margin-top:12px">
+						<div v-if="conn.sign_in_expired" class="vc-note warn">
+							HMRC did not accept this sign-in on the last try. Press <b>Connect to HMRC</b> to sign in again. Your invoices and filed returns are not affected.
+						</div>
+
+						<div v-if="(conn.environment || 'Sandbox') !== 'Production'" class="vc-card" style="margin-top:12px">
 							<div class="vc-row">
-								<span class="vc-k">Just want to try it?</span>
+								<span class="vc-k">{{ conn.connected ? 'Need a new test business?' : 'Just want to try it?' }}</span>
 								<button class="vc-btn" :disabled="sandboxBusy" @click="getSandbox">
 									{{ sandboxBusy ? 'Creating…' : 'Get sandbox access' }}
 								</button>
 							</div>
 							<p class="text-muted" style="margin:6px 0 0">
 								Creates a free HMRC <b>sandbox</b> test business — a test VAT number and Government Gateway login — and links this site to it. No token to request, and nothing is ever filed live.
+								<span v-if="conn.connected">It replaces the test connection you have now.</span>
 							</p>
 							<div v-if="sandboxMsg" class="vc-note warn" style="margin-top:8px">{{ sandboxMsg }}</div>
 							<div v-if="sandboxResult" class="vc-note ok-note" style="margin-top:8px">
@@ -1144,7 +1149,7 @@ window.mount_vat_cockpit = function (el, start = {}) {
 							Add your HMRC <b>client ID</b>, <b>client secret</b> and <b>redirect URL</b> in
 							<a href="#" @click.prevent="active = 'settings'">VAT Settings</a>, then return here to connect.
 						</div>
-						<div v-else-if="conn.connected" class="vc-note">
+						<div v-else-if="conn.connected && !conn.sign_in_expired" class="vc-note">
 							Connected to HMRC. Your obligations, liabilities and payments are available in the Dashboard.
 						</div>
 					</div>
@@ -1165,8 +1170,8 @@ window.mount_vat_cockpit = function (el, start = {}) {
 						<div class="vc-grid"><div><div class="vc-card">
 							<div class="vc-row">
 								<span class="vc-k">HMRC connection</span>
-								<span :class="['vc-status', (dash.connected && !authError) ? 'ok' : ((dash.vrn_mismatch || authError) ? 'warn-pill' : 'off')]">
-									{{ (dash.connected && !authError) ? 'Connected' : (authError ? 'Re-authorisation needed' : dash.status) }}
+								<span :class="['vc-status', (dash.connected && !authError && !dash.sign_in_expired) ? 'ok' : ((dash.vrn_mismatch || authError || dash.sign_in_expired) ? 'warn-pill' : 'off')]">
+									{{ (dash.connected && !authError && !dash.sign_in_expired) ? 'Connected' : (authError ? 'Re-authorisation needed' : dash.status) }}
 								</span>
 							</div>
 							<div class="vc-row"><span class="vc-k">Company</span><span>{{ dash.company || '—' }}</span></div>

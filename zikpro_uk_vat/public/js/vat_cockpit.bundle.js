@@ -71,6 +71,7 @@ window.mount_vat_cockpit = function (el) {
 				submitting: false,
 				submitResult: null,
 				submitMsg: "",
+				submitWarning: "",
 				userRoles: {},
 				pendingApprovals: [],
 				pendBusy: false,
@@ -79,6 +80,7 @@ window.mount_vat_cockpit = function (el) {
 				prepActionMsg: "",
 				approveBusyFor: null,
 				approvedReceipt: null,
+				approvedWarning: "",
 				histObls: [],
 				histLoading: false,
 				histMsg: "",
@@ -213,7 +215,11 @@ window.mount_vat_cockpit = function (el) {
 						callback: (r) => {
 							this.approveBusyFor = null;
 							const res = r.message || {};
-							if (res.ok) { this.approvedReceipt = res.receipt || {}; this.loadPendingApprovals(); }
+							if (res.ok) {
+								this.approvedReceipt = res.receipt || {};
+								this.approvedWarning = res.header_warning || "";
+								this.loadPendingApprovals();
+							}
 							else { this.prepActionMsg = res.message || "Could not approve and file."; }
 						},
 						error: (e) => {
@@ -497,6 +503,7 @@ window.mount_vat_cockpit = function (el) {
 				this.declared = false;
 				this.submitResult = null;
 				this.submitMsg = "";
+				this.submitWarning = "";
 				this.calculate();
 			},
 			calculate() {
@@ -836,6 +843,7 @@ window.mount_vat_cockpit = function (el) {
 				if (!this.selectedObl || !this.declared) return;
 				this.submitting = true;
 				this.submitMsg = "";
+				this.submitWarning = "";
 				this.submitResult = null;
 				frappe.call({
 					method: "zikpro_uk_vat.cockpit.submit_return",
@@ -850,6 +858,7 @@ window.mount_vat_cockpit = function (el) {
 						const res = r.message || {};
 						if (res.ok) {
 							this.submitResult = res.receipt || {};
+							this.submitWarning = res.header_warning || "";
 							this.loadDashboard();
 							this.loadPrepObligations();
 						} else {
@@ -1283,6 +1292,7 @@ window.mount_vat_cockpit = function (el) {
 							✓ Approved and filed to HMRC.
 							<span v-if="approvedReceipt.formBundleNumber">Receipt: {{ approvedReceipt.formBundleNumber }}.</span>
 						</div>
+						<div v-if="approvedReceipt && approvedWarning" class="vc-note warn">{{ approvedWarning }}</div>
 						<table v-if="pendingApprovals.length" class="vc-table vc-table-wide">
 							<thead><tr><th>Period</th><th>Prepared by</th><th class="num">Box 5 (net VAT)</th><th></th></tr></thead>
 							<tbody>
@@ -1457,7 +1467,8 @@ window.mount_vat_cockpit = function (el) {
 								<div v-if="submitResult" class="vc-note ok-note">
 									✓ Return submitted to HMRC.
 									<span v-if="submitResult.formBundleNumber">Receipt: {{ submitResult.formBundleNumber }}.</span>
-									<span v-if="submitResult.processingDate">Processed {{ fmtDate((submitResult.processingDate || '').slice(0,10)) }}.</span>
+									<span v-if="submitResult.processingDate">&nbsp;Processed {{ fmtDate((submitResult.processingDate || '').slice(0,10)) }}.</span>
+									<div v-if="submitWarning" class="vc-note warn" style="margin-top:8px">{{ submitWarning }}</div>
 								</div>
 								<div v-else-if="sentForApproval" class="vc-note ok-note">
 									✓ Sent for approval. A different user with the Approver role must review and file it
